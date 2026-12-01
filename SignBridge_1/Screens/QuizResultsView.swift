@@ -17,27 +17,7 @@ struct QuizResultsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 24) {
-                // Header badge
-                VStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(badgeColor.opacity(0.15))
-                            .frame(width: 80, height: 80)
-
-                        Image(systemName: badgeIcon)
-                            .font(.system(size: 38, weight: .bold))
-                            .foregroundStyle(badgeColor)
-                    }
-
-                    Text("Quiz Completed!")
-                        .font(.title2)
-                        .fontWeight(.bold)
-
-                    Text(result.feedbackTitle)
-                        .font(.headline)
-                        .foregroundStyle(badgeColor)
-                }
-                .padding(.top, 12)
+                LearningHeading(title: "Quiz results", detail: result.feedbackTitle)
 
                 // High-level score card
                 VStack(spacing: 16) {
@@ -52,8 +32,8 @@ struct QuizResultsView: View {
 
                         Spacer()
 
-                        Text("\(result.percentage)%")
-                            .font(.system(size: AppSettings.shared.scaled(36), weight: .bold))
+                        Label("\(result.percentage)%", systemImage: badgeIcon)
+                            .font(.title2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(badgeColor)
                     }
 
@@ -80,13 +60,7 @@ struct QuizResultsView: View {
                     }
                 }
                 .padding(20)
-                .background(Theme.cardSurface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                        .strokeBorder(Theme.border, lineWidth: 1)
-                )
-                .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
+                .warmCard()
 
                 // Constructive feedback card
                 VStack(alignment: .leading, spacing: 12) {
@@ -145,17 +119,11 @@ struct QuizResultsView: View {
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.cardSurface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                        .strokeBorder(Theme.border, lineWidth: 1)
-                )
-                .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
+                .warmCard()
 
                 // Question-by-Question Review
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Question-by-Question Review")
+                    Text("Answer review")
                         .font(.headline)
                         .fontWeight(.bold)
 
@@ -219,13 +187,7 @@ struct QuizResultsView: View {
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.cardSurface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                        .strokeBorder(Theme.border, lineWidth: 1)
-                )
-                .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
+                .warmCard()
 
                 // Action Buttons: Practice Missed Letters, Retake Quiz, or Return to Dashboard
                 VStack(spacing: 12) {

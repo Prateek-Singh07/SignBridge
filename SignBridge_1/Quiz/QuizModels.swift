@@ -10,13 +10,13 @@ import Foundation
 /// Represents an individual question in a Quiz session.
 struct QuizQuestion: Identifiable, Equatable {
     let id: UUID
-    let targetLetter: ASLLetter
-    var recognizedLetter: ASLLetter?
+    let targetLetter: ISLLetter
+    var recognizedLetter: ISLLetter?
     var isCorrect: Bool
     var isEvaluated: Bool
     var evaluationMessage: String
 
-    init(targetLetter: ASLLetter) {
+    init(targetLetter: ISLLetter) {
         self.id = UUID()
         self.targetLetter = targetLetter
         self.recognizedLetter = nil
@@ -62,11 +62,11 @@ struct QuizResult: Equatable {
     var feedbackDescription: String {
         switch percentage {
         case 100:
-            return "Exceptional work! You recognized and accurately signed every letter without visual guides. Your muscle memory is top-tier."
+            return "The legacy matcher accepted every answer."
         case 80...99:
-            return "Great job! You have strong command of alphabet fingerspelling. Review the few letters missed to achieve complete mastery."
+            return "The legacy matcher accepted most answers. Review the letters you missed."
         case 60...79:
-            return "Solid performance! You demonstrated good knowledge of many letters. Head to Practice Mode to reinforce the handshapes you missed."
+            return "The legacy matcher accepted several answers. Review the letters you missed."
         case 40...59:
             return "You are getting there! Some letters can be tricky to distinguish. Use Practice Mode with real-time skeleton feedback to hone your skills."
         default:
@@ -74,7 +74,7 @@ struct QuizResult: Equatable {
         }
     }
 
-    var missedLetters: [ASLLetter] {
+    var missedLetters: [ISLLetter] {
         questions.filter { !$0.isCorrect }.map { $0.targetLetter }
     }
 }
@@ -83,12 +83,12 @@ struct QuizResult: Equatable {
 /// "Randomly select target letters from A–Z without repeating a letter within a quiz until all 26 letters have been used."
 enum QuizGenerator {
     static func generateQuestions(count: Int) -> [QuizQuestion] {
-        var pool: [ASLLetter] = []
-        var selected: [ASLLetter] = []
+        var pool: [ISLLetter] = []
+        var selected: [ISLLetter] = []
 
         while selected.count < count {
             if pool.isEmpty {
-                pool = ASLLetter.allCases.shuffled()
+                pool = ISLLetter.allCases.shuffled()
             }
             selected.append(pool.removeFirst())
         }

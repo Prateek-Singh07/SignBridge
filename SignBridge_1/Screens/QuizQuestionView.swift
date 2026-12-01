@@ -34,7 +34,7 @@ struct QuizQuestionView: View {
         case noHandDetected
         case motionIncomplete(hint: String)
         case inconclusive(hint: String?)
-        case evaluated(isCorrect: Bool, recognizedLetter: ASLLetter?, message: String)
+        case evaluated(isCorrect: Bool, recognizedLetter: ISLLetter?, message: String)
     }
 
     var body: some View {
@@ -88,7 +88,8 @@ struct QuizQuestionView: View {
                 if newPhase == .active {
                     cameraManager.start()
                 } else {
-                    cameraManager.stop()
+                    cameraManager.pause()
+                    poseProcessor.resetMatch()
                 }
             }
         }
@@ -117,80 +118,61 @@ struct QuizQuestionView: View {
                 // Bottom Action Controls
                 actionButtonsSection
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 540)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .learningPage(maxWidth: 540)
         }
     }
 
     // MARK: - Header (Progress and Score)
 
     private var headerSection: some View {
-        VStack(spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .firstTextBaseline) {
                 Text("Question \(currentIndex + 1) of \(questions.count)")
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.secondary)
+                    .font(.headline)
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityAddTraits(.isHeader)
 
                 Spacer()
 
-                HStack(spacing: 4) {
-                    Image(systemName: "star.fill")
-                        .font(.caption)
-                        .foregroundStyle(Theme.amber)
-                    Text("Score: \(runningScore)")
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(Theme.primaryText)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Theme.cardSurface)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
+                Text("Score \(runningScore)")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Theme.terracotta)
             }
-
             ProgressView(value: Double(currentIndex + 1), total: Double(questions.count))
                 .tint(Theme.terracotta)
         }
-        .padding(.top, 8)
+        .padding(16)
+        .warmCard()
     }
 
-    // MARK: - Target Prompt Section
+    private func targetPromptSection(letter: ISLLetter) -> some View {
+        HStack(spacing: 14) {
+            Text(letter.name)
+                .font(.system(size: AppSettings.shared.scaled(42), weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.terracotta)
+                .frame(minWidth: 64, minHeight: 64)
+                .background(Theme.fieldSurface, in: .rect(cornerRadius: 14))
+                .accessibilityHidden(true)
 
-    private func targetPromptSection(letter: ASLLetter) -> some View {
-        VStack(spacing: 6) {
-            Text("Form the handshape for:")
-                .font(.subheadline)
-                .foregroundStyle(Theme.secondaryText)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Sign letter \(letter.name)")
+                    .font(.headline)
+                    .foregroundStyle(Theme.primaryText)
 
-            HStack(spacing: 12) {
-                Text("Letter")
-                    .font(.title2)
-                    .fontWeight(.medium)
+                Text("Legacy ASL scoring")
+                    .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
 
-                Text(letter.name)
-                    .font(.system(size: AppSettings.shared.scaled(52), weight: .black, design: .rounded))
-                    .foregroundStyle(Theme.terracotta)
+                if letter == .j || letter == .z {
+                    Label("Trace the motion in the air", systemImage: "waveform.path")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                }
             }
-
-            if letter == .j || letter == .z {
-                Label("Dynamic sign: trace movement in air", systemImage: "waveform.path")
-                    .font(.caption)
-                    .foregroundStyle(Theme.amber)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity)
-        .background(Theme.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .strokeBorder(Theme.border, lineWidth: 1)
-        )
-        .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
+        .padding(16)
+        .warmCard()
     }
 
     // MARK: - Live Camera View
@@ -200,7 +182,7 @@ struct QuizQuestionView: View {
         switch cameraManager.permissionState {
         case .running:
             ZStack {
-                CameraPreviewView(session: cameraManager.session)
+                CameraPreviewView(session: cameraManager.session, presentation: cameraManager.presentation)
                     .accessibilityHidden(true)
 
                 HandSkeletonView(
@@ -442,7 +424,7 @@ struct QuizQuestionView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "lightbulb.fill")
                                 .foregroundStyle(Theme.amber)
-                            Text("Correct Handshape for Letter \(targetLetter.name):")
+                            Text("ISL Reference for Letter \(targetLetter.name)")
                                 .font(.subheadline)
                                 .fontWeight(.bold)
                                 .foregroundStyle(.primary)
@@ -456,7 +438,7 @@ struct QuizQuestionView: View {
                                     .resizable()
                                     .scaledToFit()
                                     .frame(maxHeight: 140)
-                                    .accessibilityLabel("Correct handshape for letter \(targetLetter.name)")
+                                    .accessibilityLabel("ISL reference for letter \(targetLetter.name)")
                                 Spacer()
                             }
                             .padding(.vertical, 8)
@@ -575,8 +557,7 @@ struct QuizQuestionView: View {
     private func startActiveQuestion() {
         guard currentIndex < questions.count else { return }
         let letter = questions[currentIndex].targetLetter
-        poseProcessor.targetLetter = letter
-        poseProcessor.resetMatch()
+        poseProcessor.setRecognitionTarget(.legacy(letter))
         evaluationState = .waitingForCapture
 
         if !isCameraActive {
@@ -601,11 +582,7 @@ struct QuizQuestionView: View {
 
         // Special graceful handling for dynamic letters (J and Z)
         if target == .j || target == .z {
-            let eval = HandPoseMatcher.evaluate(
-                multiHandPose: poseProcessor.multiHandPose,
-                for: target,
-                motionTracker: poseProcessor.motionTracker
-            )
+            let eval = poseProcessor.evaluateLegacyQuizAnswer(for: target)
 
             // If the motion was incomplete or in progress, do not penalize as wrong immediately
             if !eval.isMatched, let hint = eval.hint, isMotionHint(hint) {
@@ -615,11 +592,7 @@ struct QuizQuestionView: View {
         }
 
         // Standard evaluation against target letter
-        let targetMatch = HandPoseMatcher.evaluate(
-            multiHandPose: poseProcessor.multiHandPose,
-            for: target,
-            motionTracker: poseProcessor.motionTracker
-        )
+        let targetMatch = poseProcessor.evaluateLegacyQuizAnswer(for: target)
 
         if targetMatch.isMatched {
             // Confirmed Correct Answer
@@ -636,9 +609,9 @@ struct QuizQuestionView: View {
             )
         } else {
             // Check if another known letter was formed instead
-            var recognizedOther: ASLLetter? = nil
-            for candidate in ASLLetter.allCases where candidate != target {
-                let candidateResult = HandPoseMatcher.evaluate(
+            var recognizedOther: ISLLetter? = nil
+            for candidate in ISLLetter.allCases where candidate != target {
+                let candidateResult = LegacyASLHandPoseMatcher.evaluate(
                     multiHandPose: poseProcessor.multiHandPose,
                     for: candidate,
                     motionTracker: nil

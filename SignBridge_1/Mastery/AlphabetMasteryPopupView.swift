@@ -12,7 +12,7 @@ import SwiftUI
 /// Appears centered horizontally and vertically over the dimmed Dashboard.
 struct AlphabetMasteryPopupView: View {
     @Binding var isPresented: Bool
-    var onSelectLetter: (ASLLetter) -> Void
+    var onSelectLetter: (ISLLetter) -> Void
 
     @ObservedObject private var masteryManager = LetterMasteryManager.shared
     @ObservedObject private var settings = AppSettings.shared
@@ -21,21 +21,10 @@ struct AlphabetMasteryPopupView: View {
         VStack(spacing: 16) {
             // Header with percentage badge & Close Button
             HStack(alignment: .center) {
-                HStack(spacing: 8) {
-                    Text("🏆 Alphabet Mastery")
-                        .font(.headline)
-                        .fontWeight(.bold)
-                        .foregroundStyle(.primary)
-
-                    Text("\(masteryManager.progressPercentage)%")
-                        .font(.caption2)
-                        .fontWeight(.bold)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.orange.opacity(0.15))
-                        .foregroundStyle(.orange)
-                        .clipShape(Capsule())
-                }
+                Text("Alphabet Mastery")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityAddTraits(.isHeader)
 
                 Spacer()
 
@@ -53,38 +42,16 @@ struct AlphabetMasteryPopupView: View {
                 .accessibilityLabel("Close Mastery Popup")
             }
 
-            // Overall Progress Bar
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("\(masteryManager.masteredCount) of 26 Letters Mastered")
-                        .font(.caption)
-                        .fontWeight(.medium)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("\(masteryManager.masteredCount) of \(masteryManager.totalLetters) letters mastered")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.secondary.opacity(0.2))
-                            .frame(height: 7)
-
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Theme.amber, Theme.sage],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(
-                                width: max(7, geo.size.width * CGFloat(masteryManager.progressPercentage) / 100.0),
-                                height: 7
-                            )
-                    }
-                }
-                .frame(height: 7)
+                ProgressView(value: Double(masteryManager.masteredCount), total: Double(masteryManager.totalLetters))
+                    .tint(Theme.sage)
             }
+            .padding(14)
+            .warmCard(radius: 14)
 
             // Three Status Breakdown Pills
             HStack(spacing: 6) {
@@ -111,7 +78,7 @@ struct AlphabetMasteryPopupView: View {
             // Letters Needing Practice Chips (if any)
             if !masteryManager.lettersNeedingPractice.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Letters to Practice (Tap to practice):")
+                    Text("Letters to practice")
                         .font(.caption2)
                         .fontWeight(.bold)
                         .foregroundStyle(.secondary)
@@ -155,13 +122,13 @@ struct AlphabetMasteryPopupView: View {
 
             // Full 26-Letter Grid (A–Z)
             VStack(alignment: .leading, spacing: 8) {
-                Text("Full Alphabet Grid (A–Z):")
+                Text("Alphabet")
                     .font(.caption2)
                     .fontWeight(.bold)
                     .foregroundStyle(.secondary)
 
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 13), spacing: 4) {
-                    ForEach(ASLLetter.allCases) { letter in
+                    ForEach(ISLLetter.allCases) { letter in
                         let st = masteryManager.status(for: letter)
 
                         Button {

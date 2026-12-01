@@ -7,22 +7,30 @@
 
 import SwiftUI
 
-/// Warm, minimal screen allowing the learner to choose an individual letter to practice.
-/// Displays real-time letter mastery badges (New, Learning, Mastered) on each letter card.
+/// Character grid with the existing mastery badges for uppercase practice.
 struct LessonSelectionView: View {
-    let letters: [ASLLetter]
+    let category: PracticeCategory
+    let characters: [PracticeCharacter]
     let customTitle: String?
     let customSubtitle: String?
 
     @ObservedObject private var masteryManager = LetterMasteryManager.shared
-    @State private var selectedLetter: ASLLetter? = nil
+    @State private var selectedCharacter: PracticeCharacter?
+
+    init(category: PracticeCategory) {
+        self.category = category
+        self.characters = category.characters
+        self.customTitle = nil
+        self.customSubtitle = nil
+    }
 
     init(
-        letters: [ASLLetter] = ASLLetter.allCases,
-        customTitle: String? = nil,
-        customSubtitle: String? = nil
+        letters: [ISLLetter],
+        customTitle: String,
+        customSubtitle: String
     ) {
-        self.letters = letters
+        self.category = .uppercase
+        self.characters = letters.map(PracticeCharacter.uppercase)
         self.customTitle = customTitle
         self.customSubtitle = customSubtitle
     }
@@ -30,125 +38,96 @@ struct LessonSelectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                // Header section
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(customTitle ?? "Choose a Letter")
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundStyle(Theme.primaryText)
-                        .accessibilityAddTraits(.isHeader)
+                LearningHeading(
+                    title: customTitle ?? category.rawValue,
+                    detail: customSubtitle ?? "Choose a character, then start practice."
+                )
 
-                    Text(customSubtitle ?? "Practice one handshape at a time with real-time feedback.")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                .padding(.top, 8)
-
-                // Adaptive letter grid
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 88, maximum: 115), spacing: 12)],
-                    spacing: 12
-                ) {
-                    ForEach(letters) { letter in
-                        let isSelected = (selectedLetter == letter)
-                        let status = masteryManager.status(for: letter)
-
-                        Button {
-                            FeedbackService.shared.playTap()
-                            selectedLetter = letter
-                        } label: {
-                            VStack(spacing: 8) {
-                                // Top row: Mastery badge + selection indicator
-                                HStack {
-                                    HStack(spacing: 3) {
-                                        Circle()
-                                            .fill(status.badgeColor)
-                                            .frame(width: 6, height: 6)
-                                        Text(status.rawValue)
-                                            .font(.system(size: 9, weight: .bold, design: .rounded))
-                                            .foregroundStyle(status == .new ? Theme.secondaryText : status.badgeColor)
-                                    }
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(status.badgeColor.opacity(0.14))
-                                    .clipShape(Capsule())
-
-                                    Spacer()
-
-                                    if isSelected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(Theme.terracotta)
-                                            .accessibilityHidden(true)
-                                    } else {
-                                        Image(systemName: "circle")
-                                            .font(.caption)
-                                            .foregroundStyle(Theme.secondaryText.opacity(0.4))
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-
-                                Text(letter.name)
-                                    .font(.system(size: AppSettings.shared.scaled(34), weight: .bold, design: .rounded))
-                                    .foregroundStyle(isSelected ? Theme.terracotta : Theme.primaryText)
-
-                                Text(isSelected ? "Selected" : "Tap to select")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.secondaryText)
-                            }
-                            .padding(.vertical, 14)
-                            .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity)
-                            .background(isSelected ? Theme.terracotta.opacity(0.06) : Theme.cardSurface)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected ? Theme.terracotta : Theme.border,
-                                        lineWidth: isSelected ? 2.0 : 1.0
-                                    )
-                            )
-                            .shadow(color: isSelected ? Theme.terracotta.opacity(0.12) : Theme.shadowColor, radius: 10, x: 0, y: 4)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Letter \(letter.name), Status: \(status.rawValue)")
-                        .accessibilityValue(isSelected ? "Selected" : "Not selected")
-                        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 9)], spacing: 9) {
+                    ForEach(characters) { character in
+                        characterTile(character)
                     }
-                }
-
-                Spacer(minLength: 20)
-
-                // Start Practice button (disabled until a letter is selected)
-                if let letter = selectedLetter {
-                    NavigationLink {
-                        LetterPracticeView(letter: letter)
-                    } label: {
-                        Text("Start Practice")
-                    }
-                    .buttonStyle(WarmPrimaryButtonStyle(backgroundColor: Theme.terracotta))
-                    .accessibilityLabel("Start Practice for letter \(letter.name)")
-                } else {
-                    Button { } label: {
-                        Text("Select a Letter to Practice")
-                    }
-                    .buttonStyle(WarmPrimaryButtonStyle(backgroundColor: Theme.border, foregroundColor: Theme.secondaryText))
-                    .disabled(true)
-                    .accessibilityLabel("Start Practice. Disabled until a letter is selected.")
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 620)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .learningPage()
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                Divider().overlay(Theme.border)
+                startControl
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
+            }
+            .background(Theme.cardSurface)
         }
         .warmBackground()
-        .navigationTitle("Practice Alphabet")
+        .navigationTitle("Characters")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func characterTile(_ character: PracticeCharacter) -> some View {
+        let isSelected = selectedCharacter == character
+        let status = character.legacyLetter.map { masteryManager.status(for: $0) }
+
+        return Button {
+            FeedbackService.shared.playTap()
+            selectedCharacter = character
+        } label: {
+            Text(character.name)
+                .font(.system(size: AppSettings.shared.scaled(30), weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(isSelected ? Theme.terracotta : Theme.primaryText)
+                .padding(16)
+                .frame(maxWidth: .infinity, minHeight: 66)
+                .background(isSelected ? Theme.terracotta.opacity(0.10) : Theme.cardSurface, in: .rect(cornerRadius: 14))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(isSelected ? Theme.terracotta : Theme.border, lineWidth: isSelected ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Theme.terracotta)
+                            .font(.caption)
+                            .padding(6)
+                            .accessibilityHidden(true)
+                    } else if let status, status != .new {
+                        Image(systemName: status.iconName)
+                            .foregroundStyle(status.badgeColor)
+                            .font(.caption2)
+                            .padding(7)
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+        .buttonStyle(WarmCardButtonStyle())
+        .accessibilityLabel(status.map { "\(character.accessibilityName), status \($0.rawValue)" } ?? character.accessibilityName)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    @ViewBuilder
+    private var startControl: some View {
+        if let character = selectedCharacter {
+            NavigationLink {
+                LetterPracticeView(character: character)
+            } label: {
+                Label("Practice \(character.name)", systemImage: "arrow.right")
+            }
+            .buttonStyle(WarmPrimaryButtonStyle())
+            .accessibilityLabel("Start practice for \(character.accessibilityName)")
+        } else {
+            Button("Start Practice") {}
+                .buttonStyle(WarmPrimaryButtonStyle())
+                .disabled(true)
+        }
     }
 }
 
 #Preview {
     NavigationStack {
-        LessonSelectionView()
+        LessonSelectionView(category: .uppercase)
     }
 }

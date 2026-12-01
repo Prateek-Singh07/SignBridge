@@ -80,15 +80,15 @@ final class DailyChallengeManager: ObservableObject {
 
     // MARK: - Deterministic Letter Selection
 
-    /// Deterministically generates 5 distinct ASL letters for any given date string.
-    static func letters(for dateString: String) -> [ASLLetter] {
+    /// Deterministically generates 5 distinct alphabet letters for any given date string.
+    static func letters(for dateString: String) -> [ISLLetter] {
         var hash: UInt64 = 5381
         for byte in dateString.utf8 {
             hash = ((hash << 5) &+ hash) &+ UInt64(byte)
         }
 
-        var available = ASLLetter.allCases
-        var selected: [ASLLetter] = []
+        var available = ISLLetter.allCases
+        var selected: [ISLLetter] = []
 
         for _ in 0..<5 {
             hash = hash &* 6364136223846793005 &+ 1442695040888963407
@@ -137,7 +137,7 @@ final class DailyChallengeManager: ObservableObject {
 
     /// Records genuine practice match completion for a letter.
     /// Only marks progress if the letter is part of today's challenge and not already completed.
-    func recordPracticeSuccess(for letter: ASLLetter) {
+    func recordPracticeSuccess(for letter: ISLLetter) {
         checkDailyRollover()
 
         let letterName = letter.name
@@ -162,25 +162,25 @@ final class DailyChallengeManager: ObservableObject {
         }
     }
 
-    /// Returns the challenge target letters as ASLLetter cases.
-    var targetASLLetters: [ASLLetter] {
+    /// Returns the challenge target letters as ISLLetter cases.
+    var targetLetters: [ISLLetter] {
         currentChallenge.targetLetters.compactMap { name in
-            ASLLetter.allCases.first(where: { $0.name == name })
+            ISLLetter.allCases.first(where: { $0.name == name })
         }
     }
 
     /// Returns whether a given letter in the challenge is already completed today.
-    func isLetterCompleted(_ letter: ASLLetter) -> Bool {
+    func isLetterCompleted(_ letter: ISLLetter) -> Bool {
         currentChallenge.completedLetters.contains(letter.name)
     }
 
     /// Returns the first pending (uncompleted) letter in today's challenge, or the first letter if all done.
-    var firstPendingLetter: ASLLetter? {
-        for letter in targetASLLetters {
+    var firstPendingLetter: ISLLetter? {
+        for letter in targetLetters {
             if !isLetterCompleted(letter) {
                 return letter
             }
         }
-        return targetASLLetters.first
+        return targetLetters.first
     }
 }

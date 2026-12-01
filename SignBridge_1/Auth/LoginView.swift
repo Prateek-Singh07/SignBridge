@@ -65,7 +65,7 @@ struct LoginView: View {
                                 .font(.system(size: settings.scaled(32), weight: .bold, design: .rounded))
                                 .foregroundStyle(Theme.primaryText)
 
-                            Text("Sign Language Recognition")
+                            Text("Indian Sign Language")
                                 .font(.subheadline)
                                 .fontWeight(.medium)
                                 .foregroundStyle(Theme.secondaryText)

@@ -20,7 +20,7 @@ struct DayPracticeStatus: Identifiable, Equatable {
 }
 
 /// Tracks, calculates, and persists daily fingerspelling streaks using the local device calendar.
-/// Only meaningful activity (verified practice matches or completed quizzes) counts toward the streak.
+/// Legacy practice matches and completed quizzes count toward the streak.
 final class DailyStreakManager: ObservableObject {
     static let shared = DailyStreakManager()
 

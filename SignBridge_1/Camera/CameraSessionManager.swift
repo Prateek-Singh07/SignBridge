@@ -18,6 +18,24 @@ enum CameraPermissionState: Equatable {
     case unavailable(reason: String)
 }
 
+/// Applies the same orientation and mirroring to Vision's buffers and the visible preview.
+struct CameraPresentation {
+    let rotation: CGFloat
+    let isMirrored: Bool
+
+    func apply(to connection: AVCaptureConnection) {
+        if connection.isVideoRotationAngleSupported(rotation), connection.videoRotationAngle != rotation {
+            connection.videoRotationAngle = rotation
+        }
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            if connection.isVideoMirrored != isMirrored {
+                connection.isVideoMirrored = isMirrored
+            }
+        }
+    }
+}
+
 /// Manages the AVCaptureSession lifecycle strictly off the main thread on a dedicated serial queue.
 final class CameraSessionManager: ObservableObject {
     static let shared = CameraSessionManager()
@@ -25,6 +43,7 @@ final class CameraSessionManager: ObservableObject {
     // MARK: - Published Properties
 
     @Published private(set) var permissionState: CameraPermissionState = .notDetermined
+    @Published private(set) var presentation = CameraPresentation(rotation: 0, isMirrored: false)
 
     // MARK: - Core AVFoundation Properties
 
@@ -96,8 +115,19 @@ final class CameraSessionManager: ObservableObject {
     /// Stops running the capture session on the dedicated queue.
     func stop() {
         sessionQueue.async { [weak self] in
-            guard let self = self, self.session.isRunning else { return }
+            guard let self else { return }
             self.videoOutput.setSampleBufferDelegate(nil, queue: nil)
+            guard self.session.isRunning else { return }
+            self.session.stopRunning()
+            DispatchQueue.main.async {
+                self.permissionState = .notDetermined
+            }
+        }
+    }
+
+    func pause() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.session.isRunning else { return }
             self.session.stopRunning()
             DispatchQueue.main.async {
                 self.permissionState = .notDetermined
@@ -175,25 +205,18 @@ final class CameraSessionManager: ObservableObject {
                 return
             }
 
-            // Configure connection orientation & mirroring
+            // Mac cameras deliver upright landscape buffers. The phone flow stays portrait.
+            #if targetEnvironment(macCatalyst)
+            let isMac = true
+            #else
+            let isMac = ProcessInfo.processInfo.isiOSAppOnMac
+            #endif
+            let presentation = CameraPresentation(
+                rotation: isMac ? 0 : 90,
+                isMirrored: captureDevice.position == .front || (isMac && captureDevice.position == .unspecified)
+            )
             if let connection = self.videoOutput.connection(with: .video) {
-                if #available(iOS 17.0, *), connection.isVideoRotationAngleSupported(90) {
-                    connection.videoRotationAngle = 90
-                } else if connection.isVideoOrientationSupported {
-                    connection.videoOrientation = .portrait
-                }
-
-                if connection.isVideoMirroringSupported {
-                    let isMac: Bool = {
-                        #if targetEnvironment(macCatalyst)
-                        return true
-                        #else
-                        return ProcessInfo.processInfo.isiOSAppOnMac
-                        #endif
-                    }()
-                    connection.automaticallyAdjustsVideoMirroring = false
-                    connection.isVideoMirrored = (captureDevice.position == .front || isMac)
-                }
+                presentation.apply(to: connection)
             }
 
             self.session.commitConfiguration()
@@ -201,6 +224,7 @@ final class CameraSessionManager: ObservableObject {
 
             self.session.startRunning()
             DispatchQueue.main.async {
+                self.presentation = presentation
                 self.permissionState = .running
             }
         }

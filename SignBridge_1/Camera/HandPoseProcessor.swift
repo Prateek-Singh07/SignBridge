@@ -14,12 +14,19 @@ import Vision
 /// Processes camera video frames with Vision framework to detect hand landmarks
 /// and evaluate pose matches.
 final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    enum RecognitionTarget {
+        case practice(PracticeCharacter, attemptID: UUID)
+        case legacy(ISLLetter)
+    }
+
     // MARK: - Published UI State (MainActor)
 
     @Published private(set) var landmarks: [String: HandLandmark] = [:]
     @Published private(set) var detectedHands: [DetectedHand] = []
     @Published private(set) var multiHandPose: MultiHandPose = .empty
     @Published private(set) var matchResult: PoseMatchResult = .noHand
+    @Published private(set) var practiceFeedback: ISLPracticeFeedback = .noHand
+    let practiceConfirmations = PassthroughSubject<ISLPracticeConfirmation, Never>()
     @Published private(set) var videoDimensions: CGSize = CGSize(width: 720, height: 1280)
 
     // MARK: - Properties
@@ -27,16 +34,14 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
     let processingQueue = DispatchQueue(label: "com.signbridge.videoDataQueue", qos: .userInitiated)
     private var isProcessingFrame = false
     private let debouncer = MatchDebouncer()
-    let motionTracker = HandMotionTracker()
-    private var hasLoggedFirstFrame = false
-    private var hasLoggedFirstRecognition = false
+    private let motionTracker = HandMotionTracker()
+    private var requestedTarget: RecognitionTarget?
+    private var generation = 0
 
-    var targetLetter: ASLLetter = .b {
-        didSet {
-            debouncer.reset()
-            motionTracker.reset()
-        }
-    }
+    // The capture queue owns the evaluator and its active target.
+    private var captureTarget: RecognitionTarget?
+    private var captureGeneration = 0
+    private var practiceEvaluation: ISLPracticeEvaluation?
 
     private let handPoseRequest: VNDetectHumanHandPoseRequest = {
         let request = VNDetectHumanHandPoseRequest()
@@ -79,6 +84,9 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         let height = CVPixelBufferGetHeight(pixelBuffer)
         let frameSize = CGSize(width: CGFloat(width), height: CGFloat(height))
 
+        // The capture connection already rotated and mirrored this buffer to match the preview.
+        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+        let time = timestamp.isFinite ? timestamp : ProcessInfo.processInfo.systemUptime
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         do {
             try handler.perform([handPoseRequest])
@@ -86,13 +94,13 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
             let observations = handPoseRequest.results ?? []
             if observations.isEmpty {
                 trackedHands.removeAll()
-                publishNoHandDetected(frameSize: frameSize)
+                publish(pose: .empty, frameSize: frameSize, at: time)
             } else {
-                processObservations(observations, frameSize: frameSize)
+                processObservations(observations, frameSize: frameSize, at: time)
             }
         } catch {
             trackedHands.removeAll()
-            publishNoHandDetected(frameSize: frameSize)
+            publish(pose: .empty, frameSize: frameSize, at: time, canReadLandmarks: false)
         }
 
         isProcessingFrame = false
@@ -100,7 +108,9 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
 
     // MARK: - Observation Handling
 
-    private func processObservations(_ observations: [VNHumanHandPoseObservation], frameSize: CGSize) {
+    private func processObservations(
+        _ observations: [VNHumanHandPoseObservation], frameSize: CGSize, at time: TimeInterval
+    ) {
         // Cap to at most 2 observations
         let validObservations = Array(observations.prefix(2))
 
@@ -136,31 +146,12 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         let activeRawHands = rawHands.filter { !$0.landmarks.isEmpty }
         guard !activeRawHands.isEmpty else {
             trackedHands.removeAll()
-            publishNoHandDetected(frameSize: frameSize)
+            publish(pose: .empty, frameSize: frameSize, at: time, canReadLandmarks: false)
             return
         }
 
-        let detected = assignStableHands(from: activeRawHands)
-        let multiPose = MultiHandPose(hands: detected)
-
-        motionTracker.update(multiHandPose: multiPose)
-
-        let rawResult = HandPoseMatcher.evaluate(
-            multiHandPose: multiPose,
-            for: targetLetter,
-            motionTracker: motionTracker
-        )
-
-        let debouncedResult = debouncer.process(rawResult: rawResult)
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.detectedHands = detected
-            self.multiHandPose = multiPose
-            self.landmarks = multiPose.primaryHand?.landmarks ?? [:]
-            self.matchResult = debouncedResult
-            self.videoDimensions = frameSize
-        }
+        let pose = MultiHandPose(hands: assignStableHands(from: activeRawHands))
+        publish(pose: pose, frameSize: frameSize, at: time, canReadLandmarks: pose.handCount == observations.count)
     }
 
     // MARK: - Stable Hand Assignment
@@ -286,16 +277,42 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         return CGPoint(x: sumX / CGFloat(landmarks.count), y: sumY / CGFloat(landmarks.count))
     }
 
-    private func publishNoHandDetected(frameSize: CGSize) {
-        let debouncedResult = debouncer.process(rawResult: .noHand)
-
+    private func publish(
+        pose: MultiHandPose, frameSize: CGSize, at time: TimeInterval, canReadLandmarks: Bool = true
+    ) {
+        let practice: ISLPracticeFeedback
+        let legacy: PoseMatchResult
+        var confirmation: ISLPracticeConfirmation?
+        switch captureTarget {
+        case .practice:
+            let result = practiceEvaluation?.evaluate(
+                pose: pose, frameSize: frameSize, at: time, canReadLandmarks: canReadLandmarks
+            )
+            practice = result?.feedback ?? .noHand
+            confirmation = result?.confirmation
+            legacy = .noHand
+        case .legacy(let letter):
+            if !pose.isEmpty { motionTracker.update(multiHandPose: pose) }
+            legacy = debouncer.process(rawResult: LegacyASLHandPoseMatcher.evaluate(
+                multiHandPose: pose, for: letter, motionTracker: motionTracker
+            ))
+            practice = .noHand
+        case nil:
+            legacy = .noHand
+            practice = .noHand
+        }
+        let frameGeneration = captureGeneration
+        let confirmed = confirmation
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.landmarks = [:]
-            self.detectedHands = []
-            self.multiHandPose = .empty
-            self.matchResult = debouncedResult
-            self.videoDimensions = frameSize
+            guard let self, self.generation == frameGeneration else { return }
+            if self.videoDimensions != frameSize { self.videoDimensions = frameSize }
+            if self.detectedHands != pose.hands { self.detectedHands = pose.hands }
+            if self.multiHandPose != pose { self.multiHandPose = pose }
+            let primaryLandmarks = pose.primaryHand?.landmarks ?? [:]
+            if self.landmarks != primaryLandmarks { self.landmarks = primaryLandmarks }
+            if self.matchResult != legacy { self.matchResult = legacy }
+            if self.practiceFeedback != practice { self.practiceFeedback = practice }
+            if let confirmed { self.practiceConfirmations.send(confirmed) }
         }
     }
 
@@ -327,7 +344,7 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         ]
 
         for (jointName, key) in jointMappings {
-            if let point = try? observation.recognizedPoint(jointName), point.confidence >= HandPoseMatcher.minConfidenceThreshold {
+            if let point = try? observation.recognizedPoint(jointName), point.confidence >= 0.35 {
                 result[key] = HandLandmark(
                     name: key,
                     point: point.location,
@@ -339,15 +356,36 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         return result
     }
 
-    /// Resets match state (e.g. for Retry button)
-    func resetMatch() {
-        debouncer.reset()
-        motionTracker.reset()
-        processingQueue.async { [weak self] in
-            self?.trackedHands.removeAll()
+    func setRecognitionTarget(_ target: RecognitionTarget) {
+        requestedTarget = target
+        resetMatch()
+    }
+
+    func evaluateLegacyQuizAnswer(for letter: ISLLetter) -> PoseMatchResult {
+        let pose = multiHandPose
+        return processingQueue.sync {
+            LegacyASLHandPoseMatcher.evaluate(multiHandPose: pose, for: letter, motionTracker: motionTracker)
         }
-        DispatchQueue.main.async {
-            self.matchResult = .noHand
+    }
+
+    func resetMatch() {
+        generation += 1
+        let newGeneration = generation
+        let target = requestedTarget
+        matchResult = .noHand
+        practiceFeedback = .noHand
+        processingQueue.async { [weak self] in
+            guard let self else { return }
+            self.captureTarget = target
+            self.captureGeneration = newGeneration
+            self.debouncer.reset()
+            self.motionTracker.reset()
+            if case .practice(let character, let attemptID) = target {
+                self.practiceEvaluation = ISLPracticeEvaluation(character: character, attemptID: attemptID)
+            } else {
+                self.practiceEvaluation = nil
+            }
+            self.trackedHands.removeAll()
         }
     }
 }

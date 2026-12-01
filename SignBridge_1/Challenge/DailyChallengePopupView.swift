@@ -9,24 +9,24 @@ import SwiftUI
 import UIKit
 
 /// Centered modal popup for the Daily Sign Challenge.
-/// Presents 5 deterministically selected letters for today, tracks verified practice completions,
-/// previews the ASL reference image for each sign, and allows jumping straight into Practice Mode.
+/// Presents five letters for today, tracks legacy practice completions,
+/// previews the ISL reference image for each sign, and allows jumping straight into Practice Mode.
 struct DailyChallengePopupView: View {
     @Binding var isPresented: Bool
-    var onPracticeLetter: (ASLLetter) -> Void
+    var onPracticeLetter: (ISLLetter) -> Void
 
     @ObservedObject private var challengeManager = DailyChallengeManager.shared
-    @State private var selectedLetter: ASLLetter? = nil
+    @State private var selectedLetter: ISLLetter? = nil
 
     private var challenge: DailyChallengeRecord {
         challengeManager.currentChallenge
     }
 
-    private var targetLetters: [ASLLetter] {
-        challengeManager.targetASLLetters
+    private var targetLetters: [ISLLetter] {
+        challengeManager.targetLetters
     }
 
-    private var activeLetter: ASLLetter {
+    private var activeLetter: ISLLetter {
         if let sel = selectedLetter {
             return sel
         }
@@ -287,7 +287,7 @@ struct DailyChallengePopupView: View {
 
                 HStack(spacing: 4) {
                     Image(systemName: isDone ? "checkmark.circle.fill" : "circle.dashed")
-                    Text(isDone ? "Verified" : "Pending")
+                    Text(isDone ? "Matched" : "Pending")
                 }
                 .font(.system(size: 11, weight: .bold, design: .rounded))
                 .foregroundStyle(isDone ? Theme.sage : Theme.secondaryText)
@@ -369,7 +369,7 @@ struct DailyChallengePopupView: View {
                     .font(.system(size: 20, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.primaryText)
 
-                Text("You've mastered all 5 challenge signs for \(formattedDateString).")
+                Text("You matched all 5 challenge letters for \(formattedDateString).")
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.center)

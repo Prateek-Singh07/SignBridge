@@ -1,5 +1,5 @@
 //
-//  HandPoseMatcher.swift
+//  LegacyASLHandPoseMatcher.swift
 //  SignBridge_1
 //
 //  Created by KIET2 on 23/10/26.
@@ -8,9 +8,9 @@
 import CoreGraphics
 import Foundation
 
-/// Pure, UI-free, camera-free hand pose evaluator for fingerspelling.
+/// Existing single-hand ASL rules used by uppercase practice and quizzes.
 /// Normalizes landmarks by hand size and calculates handedness-invariant geometry.
-struct HandPoseMatcher {
+struct LegacyASLHandPoseMatcher {
     // MARK: - Named Constants & Thresholds
 
     static let minConfidenceThreshold: Float = 0.35
@@ -27,7 +27,7 @@ struct HandPoseMatcher {
     /// For one-hand signs (ASL alphabet), evaluates all detected hands and returns a match if any hand forms the letter.
     static func evaluate(
         multiHandPose: MultiHandPose,
-        for letter: ASLLetter,
+        for letter: ISLLetter,
         motionTracker: HandMotionTracker? = nil
     ) -> PoseMatchResult {
         guard !multiHandPose.isEmpty else {
@@ -67,20 +67,11 @@ struct HandPoseMatcher {
     /// - Returns: A PoseMatchResult indicating status, hint, and match flag.
     static func evaluate(
         landmarks: [String: HandLandmark],
-        for letter: ASLLetter,
+        for letter: ISLLetter,
         motionTracker: HandMotionTracker? = nil
     ) -> PoseMatchResult {
         guard !landmarks.isEmpty else {
             return .noHand
-        }
-
-        // If letter is not supported for recognition, keep skeleton active but never match
-        guard letter.isRecognitionSupported else {
-            return PoseMatchResult(
-                state: .handDetected,
-                hint: nil,
-                isMatched: false
-            )
         }
 
         // Required base joints for all letters

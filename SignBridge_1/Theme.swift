@@ -26,11 +26,11 @@ enum Theme {
             : UIColor(red: 0xFD/255.0, green: 0xEF/255.0, blue: 0xE2/255.0, alpha: 1.0)
     })
 
-    /// Card Surface: #FFFFFF at ~90% over cream (#FFF3E6), dark: #382C26
+    /// Near-white card surface, with a warm brown variant in Dark Mode.
     static let cardSurface = Color(UIColor { trait in
         trait.userInterfaceStyle == .dark
             ? UIColor(red: 0x38/255.0, green: 0x2C/255.0, blue: 0x26/255.0, alpha: 1.0)
-            : UIColor(red: 1.0, green: 0.985, blue: 0.965, alpha: 0.95)
+            : UIColor(red: 1.0, green: 0.996, blue: 0.988, alpha: 1)
     })
 
     /// Field & Secondary Card Surface: #FAF1E6, dark: #2F241E
@@ -90,9 +90,9 @@ enum Theme {
     static let chipRadius: CGFloat = 12
 
     // MARK: - Shadow Tokens
-    static let shadowColor = terracotta.opacity(0.08)
-    static let shadowRadius: CGFloat = 16
-    static let shadowY: CGFloat = 6
+    static let shadowColor = Color.black.opacity(0.055)
+    static let shadowRadius: CGFloat = 10
+    static let shadowY: CGFloat = 3
 }
 
 // MARK: - View Modifiers
@@ -100,12 +100,7 @@ enum Theme {
 struct WarmBackgroundModifier: ViewModifier {
     func body(content: Content) -> some View {
         ZStack {
-            LinearGradient(
-                colors: [Theme.background, Theme.backgroundEnd],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
+            Theme.background.ignoresSafeArea()
 
             content
         }
@@ -135,44 +130,83 @@ extension View {
     func warmCard(radius: CGFloat = Theme.cardRadius) -> some View {
         modifier(WarmCardModifier(radius: radius))
     }
+
+    func learningPage(maxWidth: CGFloat = 720) -> some View {
+        padding(.horizontal, 20)
+            .padding(.vertical, 24)
+            .frame(maxWidth: maxWidth)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+}
+
+struct LearningHeading: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.largeTitle.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
+                .accessibilityAddTraits(.isHeader)
+
+            Text(detail)
+                .font(.subheadline)
+                .foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct WarmCardButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.84 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
+    }
 }
 
 // MARK: - Button Styles
 
 struct WarmPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
     var backgroundColor: Color = Theme.terracotta
     var foregroundColor: Color = .white
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 16, weight: .bold, design: .rounded))
-            .foregroundStyle(foregroundColor)
+            .font(.headline)
+            .foregroundStyle(isEnabled ? foregroundColor : Theme.secondaryText)
             .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .background(backgroundColor)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .frame(minHeight: 48)
+            .background(isEnabled ? backgroundColor : Theme.fieldSurface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
-            .shadow(color: backgroundColor.opacity(0.25), radius: 10, x: 0, y: 4)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.25), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.82 : 1)
     }
 }
 
 struct WarmSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
     var tintColor: Color = Theme.terracotta
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 15, weight: .semibold, design: .rounded))
-            .foregroundStyle(tintColor)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isEnabled ? tintColor : Theme.secondaryText.opacity(0.6))
             .frame(maxWidth: .infinity)
-            .frame(height: 48)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+            .frame(minHeight: 48)
             .background(Theme.fieldSurface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous)
                     .strokeBorder(Theme.border, lineWidth: 1)
             )
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.25), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.82 : 1)
     }
 }

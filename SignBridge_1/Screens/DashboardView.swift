@@ -16,11 +16,13 @@ struct DashboardView: View {
         case challenge
         case mastery
         case history
+        case practiceProgress
 
         var id: Self { self }
     }
 
     @ObservedObject private var historyManager = QuizHistoryManager.shared
+    @ObservedObject private var practiceProgress = PracticeProgressStore.shared
     @ObservedObject private var masteryManager = LetterMasteryManager.shared
     @ObservedObject private var streakManager = DailyStreakManager.shared
     @ObservedObject private var challengeManager = DailyChallengeManager.shared
@@ -29,98 +31,52 @@ struct DashboardView: View {
     @State private var isQuizActive = false
     @State private var showDropdownMenu = false
     @State private var activeCenteredPopup: CenteredPopupType? = nil
-    @State private var activePracticeLetter: ASLLetter? = nil
+    @State private var activePracticeLetter: ISLLetter? = nil
     @State private var isLaunchingFromChallenge = false
 
     var body: some View {
         ZStack {
-            // Main Dashboard Content
             ScrollView {
-                VStack(spacing: 20) {
-                    // Brand Header
-                    VStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Theme.terracotta, Theme.peach],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 68, height: 68)
-                                .shadow(color: Theme.terracotta.opacity(0.25), radius: 14, x: 0, y: 6)
+                VStack(alignment: .leading, spacing: 28) {
+                    LearningHeading(title: "SignBridge", detail: "Learn Indian Sign Language")
 
-                            Image(systemName: "hand.raised.fill")
-                                .font(.system(size: settings.scaled(32), weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.top, 12)
-
-                        VStack(spacing: 4) {
-                            Text("SignBridge")
-                                .font(.system(size: settings.scaled(28), weight: .bold, design: .rounded))
-                                .foregroundStyle(Theme.primaryText)
-                                .accessibilityAddTraits(.isHeader)
-
-                            Text("Sign Language Recognition")
-                                .font(.subheadline)
-                                .fontWeight(.medium)
-                                .foregroundStyle(Theme.secondaryText)
-                        }
-                    }
-                    .multilineTextAlignment(.center)
-                    .padding(.bottom, 4)
-
-                    // Mode Selection Cards (Warm palette: Terracotta, Amber, Sage)
-                    VStack(spacing: 16) {
-                        // Card 1: Practice Mode (Terracotta / Peach tint)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 268), spacing: 14)], spacing: 14) {
                         NavigationLink {
-                            LessonSelectionView()
+                            PracticeCategorySelectionView()
                         } label: {
                             DashboardCard(
-                                title: "Practice Mode",
-                                badgeText: "Learn A–Z",
-                                subtitle: "Interactive Alphabet Learning",
-                                description: "Explore all 26 handshapes at your own pace with visual reference guides and real-time vision tracking.",
-                                actionText: "Start Practicing",
-                                iconName: "book.fill",
-                                iconColor: Theme.terracotta,
-                                tileGradient: [Theme.peach.opacity(0.35), Theme.peach.opacity(0.18)]
+                                title: "Practice",
+                                detail: "Learn letters and numbers with live hand tracking.",
+                                action: "Choose a category",
+                                icon: "hand.raised.fill",
+                                isPrimary: true
                             )
                         }
-                        .buttonStyle(CardButtonStyle())
-                        .accessibilityLabel("Practice Mode: Learn A to Z")
+                        .buttonStyle(WarmCardButtonStyle())
+                        .accessibilityLabel("Practice")
 
-                        // Card 2: Quiz Mode (Amber tint)
                         Button {
                             FeedbackService.shared.playTap()
                             isQuizActive = true
                         } label: {
                             DashboardCard(
-                                title: "Quiz Mode",
-                                badgeText: "Test Recall",
-                                subtitle: "Knowledge & Memory Test",
-                                description: "Test your fingerspelling from memory under test conditions with instant landmark accuracy feedback.",
-                                actionText: "Start Quiz Mode",
-                                iconName: "brain.head.profile",
-                                iconColor: Theme.amber,
-                                tileGradient: [Theme.amber.opacity(0.28), Theme.amber.opacity(0.14)]
+                                title: "Quiz",
+                                detail: "Test recall with legacy ASL scoring.",
+                                action: "Set up a quiz",
+                                icon: "checkmark.bubble",
+                                isPrimary: false
                             )
                         }
-                        .buttonStyle(CardButtonStyle())
-                        .accessibilityLabel("Quiz Mode: Test Yourself")
-                        .navigationDestination(isPresented: $isQuizActive) {
-                            QuizSetupView(isQuizActive: $isQuizActive)
-                        }
-
-
+                        .buttonStyle(WarmCardButtonStyle())
+                        .accessibilityLabel("Quiz")
                     }
+
+                    progressSection
                 }
-                .padding(.bottom, 24)
-                .padding(.horizontal, 22)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .learningPage(maxWidth: 860)
+            }
+            .navigationDestination(isPresented: $isQuizActive) {
+                QuizSetupView(isQuizActive: $isQuizActive)
             }
             .warmBackground()
             .navigationTitle("Dashboard")
@@ -134,22 +90,16 @@ struct DashboardView: View {
                             showDropdownMenu.toggle()
                         }
                     } label: {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.system(size: settings.scaled(15), weight: .bold))
+                        Image(systemName: "person.crop.circle")
+                            .font(.system(size: settings.scaled(21), weight: .medium))
                             .foregroundStyle(Theme.terracotta)
-                            .frame(width: 40, height: 40)
-                            .background(Theme.peach.opacity(0.45))
-                            .clipShape(Circle())
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(Theme.border, lineWidth: 1)
-                            )
+                            .frame(minWidth: 44, minHeight: 44)
                     }
-                    .accessibilityLabel("Menu: Settings, Daily Streak, Daily Sign Challenge, Alphabet Mastery, Quiz History")
+                    .accessibilityLabel("Account menu")
                 }
             }
             .navigationDestination(item: $activePracticeLetter) { letter in
-                LetterPracticeView(letter: letter)
+                LetterPracticeView(letter: letter, legacyChallenge: isLaunchingFromChallenge)
             }
             .onChange(of: activePracticeLetter) { oldVal, newVal in
                 if oldVal != nil && newVal == nil && isLaunchingFromChallenge {
@@ -198,6 +148,11 @@ struct DashboardView: View {
                         }
 
                     switch popup {
+                    case .practiceProgress:
+                        PracticeProgressView(progress: practiceProgress) {
+                            activeCenteredPopup = nil
+                        }
+
                     case .settings:
                         SettingsPopupView(isPresented: Binding(
                             get: { activeCenteredPopup == .settings },
@@ -256,6 +211,57 @@ struct DashboardView: View {
 
     }
 
+    private var progressSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Your Progress")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
+                .accessibilityAddTraits(.isHeader)
+
+            let challenge = challengeManager.currentChallenge
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 12)], spacing: 12) {
+                DropdownMenuItem(
+                    iconName: "hand.raised", iconColor: Theme.terracotta,
+                    title: "Practice Progress",
+                    subtitle: practiceProgress.total == 0
+                        ? "No confirmed ISL practice yet"
+                        : "\(practiceProgress.total.formatted()) confirmed"
+                ) { openCenteredPopup(.practiceProgress) }
+                .warmCard(radius: 16)
+
+                DropdownMenuItem(
+                    iconName: "target", iconColor: Theme.terracotta,
+                    title: "Daily Sign Challenge",
+                    subtitle: "\(challenge.progressCount) of \(challenge.totalCount) completed"
+                ) { openCenteredPopup(.challenge) }
+                .warmCard(radius: 16)
+
+                DropdownMenuItem(
+                    iconName: "flame", iconColor: Theme.terracotta,
+                    title: "Daily Streak",
+                    subtitle: streakManager.currentStreak.formatted() + (streakManager.currentStreak == 1 ? " day" : " days")
+                ) { openCenteredPopup(.streak) }
+                .warmCard(radius: 16)
+
+                DropdownMenuItem(
+                    iconName: "checkmark.seal", iconColor: Theme.sage,
+                    title: "Alphabet Mastery",
+                    subtitle: "\(masteryManager.masteredCount) of \(masteryManager.totalLetters) mastered"
+                ) { openCenteredPopup(.mastery) }
+                .warmCard(radius: 16)
+
+                DropdownMenuItem(
+                    iconName: "chart.bar.xaxis", iconColor: Theme.terracotta,
+                    title: "Quiz History",
+                    subtitle: historyManager.totalQuizzes == 0
+                        ? "No attempts yet"
+                        : "\(historyManager.totalQuizzes) " + (historyManager.totalQuizzes == 1 ? "attempt" : "attempts")
+                ) { openCenteredPopup(.history) }
+                .warmCard(radius: 16)
+            }
+        }
+    }
+
     // MARK: - Warm Dropdown Menu
 
     private var opaqueDropdownMenu: some View {
@@ -274,65 +280,6 @@ struct DashboardView: View {
                 .background(Theme.border)
                 .padding(.horizontal, 10)
 
-            // Option 2: Daily Streak
-            DropdownMenuItem(
-                iconName: "flame.fill",
-                iconColor: Theme.amber,
-                title: "Daily Streak",
-                subtitle: streakManager.currentStreak > 0 ? "\(streakManager.currentStreak) day streak active" : "Track daily consistency"
-            ) {
-                openCenteredPopup(.streak)
-            }
-
-            Divider()
-                .background(Theme.border)
-                .padding(.horizontal, 10)
-
-            // Option 3: Daily Sign Challenge
-            DropdownMenuItem(
-                iconName: "target",
-                iconColor: Theme.terracotta,
-                title: "Daily Sign Challenge",
-                subtitle: challengeManager.currentChallenge.isCompleted
-                    ? "Today's 5 signs completed! 🎉"
-                    : "\(challengeManager.currentChallenge.progressCount)/5 signs completed"
-            ) {
-                openCenteredPopup(.challenge)
-            }
-
-            Divider()
-                .background(Theme.border)
-                .padding(.horizontal, 10)
-
-            // Option 4: Alphabet Mastery
-            DropdownMenuItem(
-                iconName: "trophy.fill",
-                iconColor: Theme.amber,
-                title: "Alphabet Mastery",
-                subtitle: "\(masteryManager.masteredCount)/26 Mastered (\(masteryManager.progressPercentage)%)"
-            ) {
-                openCenteredPopup(.mastery)
-            }
-
-            Divider()
-                .background(Theme.border)
-                .padding(.horizontal, 10)
-
-            // Option 5: Quiz History
-            DropdownMenuItem(
-                iconName: "chart.line.uptrend.xyaxis",
-                iconColor: Theme.sage,
-                title: "Quiz History",
-                subtitle: historyManager.totalQuizzes == 0 ? "Track performance & scores" : "\(historyManager.totalQuizzes) \(historyManager.totalQuizzes == 1 ? "Quiz" : "Quizzes") (\(historyManager.averageAccuracy)% avg)"
-            ) {
-                openCenteredPopup(.history)
-            }
-
-            Divider()
-                .background(Theme.border)
-                .padding(.horizontal, 10)
-
-            // Option 6: Log Out
             DropdownMenuItem(
                 iconName: "rectangle.portrait.and.arrow.right",
                 iconColor: Theme.rose,
@@ -398,13 +345,12 @@ private struct DropdownMenuItem: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.primaryText)
 
                     Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1)
                 }
 
                 Spacer(minLength: 4)
@@ -426,111 +372,56 @@ private struct DropdownMenuItem: View {
     }
 }
 
-// MARK: - Rich & Beautiful Dashboard Card Component
-
 private struct DashboardCard: View {
     let title: String
-    let badgeText: String
-    let subtitle: String
-    let description: String
-    let actionText: String
-    let iconName: String
-    let iconColor: Color
-    var tileGradient: [Color] = [Theme.terracotta.opacity(0.18), Theme.peach.opacity(0.08)]
-    @ObservedObject private var settings = AppSettings.shared
+    let detail: String
+    let action: String
+    let icon: String
+    let isPrimary: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Card Header: Icon + Title + Badge + Subtitle
-            HStack(alignment: .center, spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: tileGradient,
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 48, height: 48)
+        VStack(alignment: .leading, spacing: 12) {
+            Image(systemName: icon)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(isPrimary ? Color.white : Theme.terracotta)
+                .frame(width: 42, height: 42)
+                .background(isPrimary ? Theme.terracotta : Theme.fieldSurface, in: .rect(cornerRadius: 12))
+                .accessibilityHidden(true)
 
-                    Image(systemName: iconName)
-                        .font(.system(size: settings.scaled(22), weight: .bold))
-                        .foregroundStyle(iconColor)
-                }
+            Text(title)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(title)
-                            .font(.system(size: settings.scaled(18), weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.primaryText)
-                            .lineLimit(1)
-
-                        if !badgeText.isEmpty {
-                            Text(badgeText)
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(iconColor.opacity(0.14))
-                                .foregroundStyle(iconColor)
-                                .clipShape(Capsule())
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Text(subtitle)
-                        .font(.caption)
-                        .fontWeight(.medium)
-                        .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-            }
-
-            // Card Description
-            Text(description)
+            Text(detail)
                 .font(.subheadline)
                 .foregroundStyle(Theme.secondaryText)
-                .lineSpacing(2)
-                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Divider()
-                .background(Theme.border)
+            Spacer(minLength: 0)
 
-            // Card Action Prompt
             HStack {
-                Text(actionText)
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(iconColor)
-
+                Text(action)
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
-
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .fontWeight(.bold)
-                    .foregroundStyle(iconColor)
+                Image(systemName: "arrow.right")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.terracotta)
+            .padding(.top, 4)
+        }
+        .multilineTextAlignment(.leading)
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .warmCard()
+        .overlay {
+            if isPrimary {
+                RoundedRectangle(cornerRadius: Theme.cardRadius)
+                    .strokeBorder(Theme.terracotta.opacity(0.42), lineWidth: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
-        .padding(20)
-        .background(Theme.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .strokeBorder(Theme.border, lineWidth: 1)
-        )
-        .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
-    }
-}
-
-// MARK: - Card Button Style with subtle press animation
-
-private struct CardButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
-            .animation(.easeInOut(duration: 0.2), value: configuration.isPressed)
     }
 }
 

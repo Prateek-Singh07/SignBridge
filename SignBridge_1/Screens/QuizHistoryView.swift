@@ -18,23 +18,10 @@ struct QuizHistoryPopupView: View {
         VStack(spacing: 16) {
             // Header with badge & Close Button
             HStack(alignment: .center) {
-                HStack(spacing: 8) {
-                    Text("📊 Quiz History")
-                        .font(.headline)
-                        .fontWeight(.bold)
-                        .foregroundStyle(Theme.primaryText)
-
-                    if historyManager.totalQuizzes > 0 {
-                        Text("\(historyManager.totalQuizzes) \(historyManager.totalQuizzes == 1 ? "Quiz" : "Quizzes")")
-                            .font(.caption2)
-                            .fontWeight(.bold)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Theme.sage.opacity(0.18))
-                            .foregroundStyle(Theme.sage)
-                            .clipShape(Capsule())
-                    }
-                }
+                Text("Quiz History")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityAddTraits(.isHeader)
 
                 Spacer()
 
@@ -151,7 +138,7 @@ struct QuizHistoryPopupView: View {
                 .fontWeight(.bold)
                 .foregroundStyle(Theme.primaryText)
 
-            Text("Complete a quiz from the Quiz Mode card to see your performance, score trends, and question breakdowns here.")
+            Text("Complete a quiz to see your scores and review past answers.")
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
@@ -168,7 +155,7 @@ struct QuizHistoryPopupView: View {
     // MARK: - Summary Stats
 
     private var summarySection: some View {
-        HStack(spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 86), spacing: 8)], spacing: 8) {
             statCard(
                 title: "Completed",
                 value: "\(historyManager.totalQuizzes)",
@@ -177,7 +164,7 @@ struct QuizHistoryPopupView: View {
             )
 
             statCard(
-                title: "Avg Accuracy",
+                title: "Average",
                 value: "\(historyManager.averageAccuracy)%",
                 icon: "chart.bar.fill",
                 color: Theme.amber
@@ -207,7 +194,7 @@ struct QuizHistoryPopupView: View {
             }
 
             Text(value)
-                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .font(.title3.weight(.semibold).monospacedDigit())
                 .foregroundStyle(Theme.primaryText)
 
             Text(title)

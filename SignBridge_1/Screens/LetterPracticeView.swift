@@ -9,86 +9,101 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// Practice screen for an individual letter featuring Live Hand Tracking,
-/// Live ASL Recognition, and an intelligent Practice Coach.
+/// Shared practice screen for letters and numbers with live hand tracking.
 struct LetterPracticeView: View {
-    let letter: ASLLetter
-
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     @ObservedObject private var cameraManager = CameraSessionManager.shared
     @StateObject private var poseProcessor = HandPoseProcessor()
 
-    @State private var currentLetter: ASLLetter
-    @State private var isCameraActive = true
+    @State private var currentCharacter: PracticeCharacter
+    private let isLegacyChallenge: Bool
 
     // State machine for "Held pose triggers ONCE" & "Require hand to leave or letter change"
     @State private var hasRecordedPracticeMatch = false
     @State private var hasHandLeftAfterMatch = true
-
-    // Live ASL Recognition state
-    @State private var displayedRecognizedLetter: ASLLetter? = nil
-    @State private var candidateLetter: ASLLetter? = nil
-    @State private var candidateStreak: Int = 0
-
-    // Landmark motion tracking for "Hold steady" hint
-    @State private var lastWristPoint: CGPoint? = nil
-    @State private var isHandMoving: Bool = false
+    @State private var attemptID = UUID()
+    @ObservedObject private var practiceProgress = PracticeProgressStore.shared
 
     // Contextual similar-letter comparison modal
     @State private var activeComparison: SimilarLetterComparison? = nil
 
     // Alphabet Explorer modal
-    @State private var showAlphabetExplorer = false
+    @State private var showCharacterExplorer = false
 
-    init(letter: ASLLetter) {
-        self.letter = letter
-        _currentLetter = State(initialValue: letter)
+    init(letter: ISLLetter, legacyChallenge: Bool = false) {
+        self.init(character: .uppercase(letter), legacyChallenge: legacyChallenge)
     }
+
+    init(character: PracticeCharacter, legacyChallenge: Bool = false) {
+        _currentCharacter = State(initialValue: character)
+        isLegacyChallenge = legacyChallenge
+    }
+
+    private var feedback: ISLPracticeFeedback {
+        if isLegacyChallenge {
+            guard !poseProcessor.detectedHands.isEmpty else { return .noHand }
+            let result = poseProcessor.matchResult
+            if result.isMatched { return .correct }
+            if let hint = result.hint { return .incorrect(hint) }
+            return .evaluating
+        }
+        if !ISLHandPoseMatcher.supports(currentCharacter) { return .unsupported }
+        return poseProcessor.practiceFeedback
+    }
+
+    private var isTargetMatched: Bool { feedback == .correct }
 
     var body: some View {
         ZStack {
             GeometryReader { geometry in
                 let isWide = geometry.size.width >= 720
 
-                ScrollView {
-                    VStack(spacing: 20) {
-                        // Header Bar
-                        headerBar
+                VStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        characterNavigationView
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: 580)
+                            .frame(maxWidth: .infinity)
+                        Divider().overlay(Theme.border)
+                    }
+                    .background(Theme.cardSurface)
+                    .zIndex(1)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            headerBar
 
-                        if isWide {
-                            // Two-column side-by-side layout: Target & Coach on left, Camera & Live Recognition on right
-                            HStack(alignment: .top, spacing: 20) {
-                                VStack(spacing: 16) {
+                            if isWide {
+                                HStack(alignment: .top, spacing: 18) {
+                                    VStack(spacing: 14) {
+                                        referenceCard
+                                        coachCard
+                                    }
+                                    .frame(width: min((geometry.size.width - 58) * 0.43, 422))
+
+                                    VStack(spacing: 12) {
+                                        cameraSection(aspectRatio: 4.0 / 3.0)
+                                        liveRecognitionCard
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                            } else {
+                                VStack(spacing: 14) {
                                     referenceCard
+                                    cameraSection(aspectRatio: 3.0 / 4.0)
+                                    liveRecognitionCard
                                     coachCard
                                 }
-                                .frame(maxWidth: .infinity)
-
-                                VStack(spacing: 16) {
-                                    cameraSection
-                                    liveRecognitionCard
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-                        } else {
-                            // Single-column adaptive layout
-                            VStack(spacing: 18) {
-                                referenceCard
-                                cameraSection
-                                liveRecognitionCard
-                                coachCard
                             }
                         }
+                        .learningPage(maxWidth: isWide ? 1040 : 580)
                     }
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 28)
-                    .frame(maxWidth: isWide ? 1040 : 580)
-                    .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
             .warmBackground()
+            .navigationTitle("Practice")
             .navigationBarTitleDisplayMode(.inline)
 
             // Dimmed Modal Overlay: Similar-Letter Comparison Popup
@@ -106,6 +121,7 @@ struct LetterPracticeView: View {
 
                     SimilarLetterComparisonPopupView(
                         comparison: comparison,
+                        usesLowercase: currentCharacter.category == .lowercase,
                         onDismiss: {
                             FeedbackService.shared.playTap()
                             withAnimation(.easeInOut(duration: 0.2)) {
@@ -120,7 +136,7 @@ struct LetterPracticeView: View {
             }
 
             // Dimmed Modal Overlay: Alphabet Explorer Popup
-            if showAlphabetExplorer {
+            if showCharacterExplorer {
                 ZStack {
                     Theme.backdrop
                         .ignoresSafeArea()
@@ -128,15 +144,15 @@ struct LetterPracticeView: View {
                         .onTapGesture {
                             FeedbackService.shared.playTap()
                             withAnimation(.easeInOut(duration: 0.2)) {
-                                showAlphabetExplorer = false
+                                showCharacterExplorer = false
                             }
                         }
 
                     AlphabetExplorerPopupView(
-                        isPresented: $showAlphabetExplorer,
-                        currentLetter: currentLetter,
-                        onSelectLetter: { letter in
-                            navigateToLetter(letter)
+                        isPresented: $showCharacterExplorer,
+                        currentCharacter: currentCharacter,
+                        onSelectCharacter: { character in
+                            navigateToCharacter(character)
                         }
                     )
                     .transition(.scale(scale: 0.95).combined(with: .opacity))
@@ -146,21 +162,29 @@ struct LetterPracticeView: View {
             }
         }
         .onAppear {
-            startPractice(for: currentLetter)
+            startPractice(for: currentCharacter)
         }
         .onDisappear {
             cameraManager.stop()
+            poseProcessor.resetMatch()
         }
-        .onChange(of: poseProcessor.landmarks) { _, newLandmarks in
-            updateLiveTrackingAndRecognition(landmarks: newLandmarks)
+        .onChange(of: isTargetMatched) { _, matched in
+            if matched, isLegacyChallenge { recordPracticeMatch() }
         }
-        .onChange(of: scenePhase) { _, newPhase in
-            if isCameraActive {
-                if newPhase == .active {
-                    cameraManager.start()
-                } else {
-                    cameraManager.stop()
-                }
+        .onReceive(poseProcessor.$detectedHands) { hands in
+            if hands.isEmpty { hasHandLeftAfterMatch = true }
+        }
+        .onReceive(poseProcessor.practiceConfirmations) { confirmation in
+            guard !isLegacyChallenge, confirmation.character == currentCharacter,
+                  confirmation.attemptID == attemptID else { return }
+            recordPracticeMatch(confirmation)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                cameraManager.start()
+            } else {
+                cameraManager.pause()
+                poseProcessor.resetMatch()
             }
         }
     }
@@ -168,87 +192,23 @@ struct LetterPracticeView: View {
     // MARK: - Header Bar
 
     private var headerBar: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Practice Mode")
-                    .font(.caption)
-                    .fontWeight(.bold)
-                    .foregroundStyle(Theme.secondaryText)
+        VStack(alignment: .leading, spacing: 5) {
+            Text(currentCharacter.category.rawValue)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.secondaryText)
 
-                HStack(spacing: 8) {
-                    Text("Letter \(currentLetter.name)")
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundStyle(Theme.primaryText)
-                        .accessibilityAddTraits(.isHeader)
-
-                    // Compact header stepper for quick switching
-                    HStack(spacing: 4) {
-                        Button {
-                            FeedbackService.shared.playTap()
-                            goToPreviousLetter()
-                        } label: {
-                            Image(systemName: "chevron.left.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(previousLetter == nil ? Theme.secondaryText.opacity(0.25) : Theme.secondaryText)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(previousLetter == nil)
-                        .accessibilityLabel("Go to previous letter")
-
-                        Button {
-                            FeedbackService.shared.playTap()
-                            advanceToNextLetter()
-                        } label: {
-                            Image(systemName: "chevron.right.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(nextLetter == nil ? Theme.secondaryText.opacity(0.25) : Theme.terracotta)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(nextLetter == nil)
-                        .accessibilityLabel("Go to next letter")
-
-                        // Quick grid icon to open Alphabet Explorer
-                        Button {
-                            FeedbackService.shared.playTap()
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showAlphabetExplorer = true
-                            }
-                        } label: {
-                            Image(systemName: "square.grid.3x3.fill")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(Theme.terracotta)
-                                .frame(width: 26, height: 26)
-                                .background(Theme.fieldSurface)
-                                .clipShape(Circle())
-                                .overlay(Circle().strokeBorder(Theme.border, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open Alphabet Explorer Grid")
-                    }
-                }
-            }
-            Spacer()
-
-            // Dismiss Button
-            Button {
-                cameraManager.stop()
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close practice mode")
+            Text(currentCharacter.title)
+                .font(.largeTitle.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
+                .accessibilityAddTraits(.isHeader)
         }
-        .padding(.top, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - 1. Live Hand Tracking Camera Section
 
     @ViewBuilder
-    private var cameraSection: some View {
+    private func cameraSection(aspectRatio: CGFloat) -> some View {
         VStack(spacing: 10) {
             switch cameraManager.permissionState {
             case .running:
@@ -283,23 +243,30 @@ struct LetterPracticeView: View {
                         Spacer()
                     }
 
-                    // Existing Camera Preview with HandSkeletonView (coordinate mapping untouched)
-                    ZStack {
-                        CameraPreviewView(session: cameraManager.session)
+                    // Size the viewport before attaching the UIKit preview. This keeps preview
+                    // layout invalidations out of SwiftUI's aspect-ratio measurement.
+                    Color.clear
+                        .aspectRatio(aspectRatio, contentMode: .fit)
+                        .overlay {
+                            CameraPreviewView(
+                                session: cameraManager.session,
+                                presentation: cameraManager.presentation
+                            )
+                            .allowsHitTesting(false)
                             .accessibilityHidden(true)
-
-                        HandSkeletonView(
-                            hands: poseProcessor.detectedHands,
-                            videoDimensions: poseProcessor.videoDimensions
+                        }
+                        .overlay {
+                            HandSkeletonView(
+                                hands: poseProcessor.detectedHands,
+                                videoDimensions: poseProcessor.videoDimensions
+                            )
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(cameraBorderColor, lineWidth: 2.5)
                         )
-                    }
-                    .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(cameraBorderColor, lineWidth: 2.5)
-                    )
-                    .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
+                        .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
                 }
 
             case .notDetermined:
@@ -356,367 +323,110 @@ struct LetterPracticeView: View {
         }
     }
 
-    // MARK: - 2. Live ASL Recognition Card
+    // MARK: - 2. Live Recognition Card
 
     private var liveRecognitionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Live Recognition")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.primaryText)
+            Text("Live Recognition")
+                .font(.headline)
+                .foregroundStyle(Theme.primaryText)
+                .accessibilityAddTraits(.isHeader)
 
-                Spacer()
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: liveRecognitionStateIcon)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(liveRecognitionStateColor)
+                    .frame(width: 40, height: 40)
+                    .background(liveRecognitionStateColor.opacity(0.13), in: .rect(cornerRadius: 11))
+                    .accessibilityHidden(true)
 
-                // State chip: "Recognizing…", "Hold Steady", "Letter Recognized", or "No Hand Detected"
-                HStack(spacing: 5) {
-                    Image(systemName: liveRecognitionStateIcon)
-                        .font(.caption2)
-                        .fontWeight(.bold)
-                        .foregroundStyle(liveRecognitionStateColor)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(recognitionHeadline)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
 
-                    Text(liveRecognitionStateText)
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundStyle(liveRecognitionStateColor)
+                    Text(recognitionDetail)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(liveRecognitionStateColor.opacity(0.12))
-                .clipShape(Capsule())
-                .accessibilityLabel("Recognition State: \(liveRecognitionStateText)")
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            HStack(spacing: 16) {
-                // Large recognized letter (debounced output, zero flicker)
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(recognizedLetterBoxColor)
-                        .frame(width: 72, height: 72)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(Theme.border, lineWidth: 1)
-                        )
-
-                    if let rec = displayedRecognizedLetter {
-                        Text(rec.name)
-                            .font(.system(size: AppSettings.shared.scaled(44), weight: .black, design: .rounded))
-                            .foregroundStyle(rec == currentLetter ? Theme.sage : Theme.amber)
-                    } else {
-                        Text("—")
-                            .font(.system(size: 32, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.secondaryText.opacity(0.4))
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    if let rec = displayedRecognizedLetter {
-                        Text("Letter \(rec.name)")
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.primaryText)
-
-                        Text(rec == currentLetter ? "Matches target sign" : "Different sign detected")
-                            .font(.caption)
-                            .fontWeight(.medium)
-                            .foregroundStyle(rec == currentLetter ? Theme.sage : Theme.amber)
-                    } else {
-                        Text(poseProcessor.landmarks.isEmpty ? "No hand in view" : "Analyzing handshape…")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                            .foregroundStyle(Theme.secondaryText)
-
-                        Text(poseProcessor.landmarks.isEmpty ? "Raise hand into camera" : "Hold fingers steady to match")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.secondaryText.opacity(0.8))
-                    }
-                }
-
-                Spacer()
-            }
+            .padding(12)
+            .background(liveRecognitionStateColor.opacity(0.08), in: .rect(cornerRadius: 13))
         }
         .padding(16)
-        .background(Theme.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .strokeBorder(Theme.border, lineWidth: 1)
-        )
-        .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .warmCard()
     }
-
-    // MARK: - 3. Practice Coach Card
 
     private var coachCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Practice Coach", systemImage: "sparkles")
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.terracotta)
-                Spacer()
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Practice Coach", systemImage: "sparkle")
+                .font(.headline)
+                .foregroundStyle(Theme.primaryText)
+                .accessibilityAddTraits(.isHeader)
 
-            // Dynamic feedback status banner
-            coachStatusView
+            Text(recognitionDetail)
+                .font(.subheadline)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
 
-            // Permanent Alphabet Navigation (Always Visible)
-            alphabetNavigationView
-
-            // Bottom Navigation Control
-            Button {
-                cameraManager.stop()
-                dismiss()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left")
-                    Text("Back to Letters")
-                }
-            }
-            .buttonStyle(WarmSecondaryButtonStyle(tintColor: Theme.primaryText))
-            .accessibilityLabel("Return to letter selection")
-        }
-        .padding(18)
-        .background(Theme.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .strokeBorder(Theme.border, lineWidth: 1)
-        )
-        .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
-    }
-
-    @ViewBuilder
-    private var coachStatusView: some View {
-        if poseProcessor.landmarks.isEmpty {
-            // Hint when no hand: "Move your hand into view"
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Theme.secondaryText.opacity(0.12))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: "hand.wave")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Move your hand into view")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(Theme.primaryText)
-                    Text("Position your hand clearly within the camera frame.")
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.fieldSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
-
-        } else if displayedRecognizedLetter == currentLetter {
-            // Target reliably recognized: "Correct!" with clear success state and retry option
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Theme.sage.opacity(0.18))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.title3)
-                        .foregroundStyle(Theme.sage)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Correct!")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .foregroundStyle(Theme.sage)
-                    Text("Letter \(currentLetter.name) formed correctly.")
-                        .font(.caption)
-                        .foregroundStyle(Theme.primaryText)
-                }
-
-                Spacer()
-
-                Button {
-                    FeedbackService.shared.playTap()
-                    retryPractice()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.counterclockwise")
-                        Text("Retry")
-                    }
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.sage)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Theme.sage.opacity(0.15))
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Practice letter \(currentLetter.name) again")
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity)
-            .background(Theme.sage.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Theme.sage.opacity(0.3), lineWidth: 1)
-            )
-
-        } else if let other = displayedRecognizedLetter {
-            // Different letter confidently recognized: show detected letter + Retry button
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(Theme.amber.opacity(0.18))
-                            .frame(width: 40, height: 40)
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.amber)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Recognized as Letter \(other.name)")
-                            .font(.system(size: 14, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.primaryText)
-                        Text("Adjust your fingers to form Letter \(currentLetter.name) instead.")
-                            .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                    Spacer()
-                }
-
-                Button {
-                    FeedbackService.shared.playTap()
-                    retryPractice()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.counterclockwise")
-                        Text("Retry Letter \(currentLetter.name)")
-                    }
-                }
-                .buttonStyle(WarmSecondaryButtonStyle(tintColor: Theme.terracotta))
-                .accessibilityLabel("Retry practicing letter \(currentLetter.name)")
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.amber.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Theme.amber.opacity(0.3), lineWidth: 1)
-            )
-
-        } else {
-            // Inconclusive: Neutral guidance, never mark wrong
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill((isHandMoving ? Theme.amber : Theme.terracotta).opacity(0.14))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: isHandMoving ? "hand.raised.fill" : "info.circle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(isHandMoving ? Theme.amber : Theme.terracotta)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(isHandMoving ? "Hold Steady" : "Adjusting Handshape")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(Theme.primaryText)
-
-                    Text(inconclusiveHint)
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                Spacer()
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.fieldSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
-        }
-    }
-
-    // MARK: - Alphabet Navigation (Always Visible)
-
-    private var alphabetNavigationView: some View {
-        HStack(spacing: 10) {
-            // Previous Alphabet Button
             Button {
                 FeedbackService.shared.playTap()
-                goToPreviousLetter()
+                retryPractice()
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.left")
-                    Text(previousLetter != nil ? "Previous: \(previousLetter!.name)" : "Previous")
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .font(.system(size: 15, weight: .bold, design: .rounded))
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(previousLetter == nil ? Theme.fieldSurface.opacity(0.4) : Theme.fieldSurface)
-                .foregroundStyle(previousLetter == nil ? Theme.secondaryText.opacity(0.35) : Theme.primaryText)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous)
-                        .strokeBorder(previousLetter == nil ? Theme.border.opacity(0.4) : Theme.border, lineWidth: 1)
-                )
+                Label("Retry", systemImage: "arrow.counterclockwise")
             }
-            .buttonStyle(.plain)
-            .disabled(previousLetter == nil)
-            .accessibilityLabel(previousLetter != nil ? "Go to previous letter \(previousLetter!.name)" : "Previous letter disabled")
+            .buttonStyle(WarmSecondaryButtonStyle())
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .warmCard()
+    }
 
-            // Alphabet Explorer Grid Button
+    private var characterNavigationView: some View {
+        HStack(spacing: 8) {
+            Button {
+                FeedbackService.shared.playTap()
+                goToPreviousCharacter()
+            } label: {
+                Label(previousCharacter.map { "Previous · \($0.name)" } ?? "Previous", systemImage: "chevron.left")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .buttonStyle(WarmSecondaryButtonStyle(tintColor: Theme.primaryText))
+            .disabled(previousCharacter == nil)
+            .accessibilityLabel(previousCharacter.map { "Previous character, \($0.accessibilityName)" } ?? "Previous character")
+
             Button {
                 FeedbackService.shared.playTap()
                 withAnimation(.easeInOut(duration: 0.2)) {
-                    showAlphabetExplorer = true
+                    showCharacterExplorer = true
                 }
             } label: {
-                Image(systemName: "square.grid.3x3.fill")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(Theme.terracotta)
-                    .frame(width: 48, height: 48)
-                    .background(Theme.fieldSurface)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous)
-                            .strokeBorder(Theme.border, lineWidth: 1)
-                    )
+                Label(currentCharacter.category == .numbers ? "Numbers" : "Alphabet", systemImage: "square.grid.3x3")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open Alphabet Explorer Grid")
+            .buttonStyle(WarmSecondaryButtonStyle())
+            .accessibilityLabel(currentCharacter.category == .numbers ? "Open number navigator" : "Open alphabet navigator")
 
-            // Next Alphabet Button
             Button {
                 FeedbackService.shared.playTap()
-                advanceToNextLetter()
+                advanceToNextCharacter()
             } label: {
                 HStack(spacing: 6) {
-                    Text(nextLetter != nil ? "Next: \(nextLetter!.name)" : "Next")
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Image(systemName: "arrow.right")
+                    Text(nextCharacter.map { "Next · \($0.name)" } ?? "Next")
+                    Image(systemName: "chevron.right")
+                        .accessibilityHidden(true)
                 }
-                .font(.system(size: 15, weight: .bold, design: .rounded))
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(
-                    nextLetter == nil
-                        ? Theme.fieldSurface.opacity(0.4)
-                        : (displayedRecognizedLetter == currentLetter ? Theme.sage : Theme.terracotta)
-                )
-                .foregroundStyle(nextLetter == nil ? Theme.secondaryText.opacity(0.35) : Color.white)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
-                .shadow(
-                    color: nextLetter == nil ? Color.clear : (displayedRecognizedLetter == currentLetter ? Theme.sage : Theme.terracotta).opacity(0.25),
-                    radius: 8, x: 0, y: 3
-                )
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
             }
-            .buttonStyle(.plain)
-            .disabled(nextLetter == nil)
-            .accessibilityLabel(nextLetter != nil ? "Go to next letter \(nextLetter!.name)" : "Next letter disabled")
+            .buttonStyle(WarmPrimaryButtonStyle())
+            .disabled(nextCharacter == nil)
+            .accessibilityLabel(nextCharacter.map { "Next character, \($0.accessibilityName)" } ?? "Next character")
         }
     }
 
@@ -724,42 +434,24 @@ struct LetterPracticeView: View {
 
     private var referenceCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Target Sign")
-                        .font(.caption)
-                        .fontWeight(.bold)
-                        .foregroundStyle(Theme.secondaryText)
-
-                    Text("Letter \(currentLetter.name)")
-                        .font(.system(size: 24, weight: .black, design: .rounded))
-                        .foregroundStyle(Theme.primaryText)
-                }
-
-                Spacer()
-
-                // Target Letter Badge
-                Text(currentLetter.name)
-                    .font(.system(size: 20, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .background(Theme.terracotta)
-                    .clipShape(Circle())
-                    .shadow(color: Theme.terracotta.opacity(0.3), radius: 8, x: 0, y: 3)
-            }
+            Label("Target Sign", systemImage: "hand.raised")
+                .font(.headline)
+                .foregroundStyle(Theme.primaryText)
+                .accessibilityAddTraits(.isHeader)
 
             // Reference Image
             referenceImageView
 
             // Practice Instructions
-            Text(currentLetter.instruction)
+            Text(currentCharacter.instruction)
                 .font(.subheadline)
                 .foregroundStyle(Theme.secondaryText)
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Contextual Similar-Letter Comparison Note
-            if let comparison = SimilarLetterComparison.comparison(for: currentLetter) {
+            if let letter = currentCharacter.alphabetLetter,
+               let comparison = SimilarLetterComparison.comparison(for: letter) {
                 Button {
                     FeedbackService.shared.playTap()
                     withAnimation(.easeInOut(duration: 0.2)) {
@@ -777,7 +469,7 @@ struct LetterPracticeView: View {
                                     .font(.system(size: 12, weight: .bold, design: .rounded))
                                     .foregroundStyle(Theme.primaryText)
 
-                                Text("Letter " + comparison.comparedLetter.name)
+                                Text("Letter " + comparisonName(for: comparison.comparedLetter))
                                     .font(.system(size: 11, weight: .black, design: .rounded))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
@@ -786,9 +478,6 @@ struct LetterPracticeView: View {
                                     .clipShape(Capsule())
                             }
 
-                            Text("These letters can be easy to confuse. Tap to compare.")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.secondaryText)
                         }
 
                         Spacer()
@@ -808,32 +497,26 @@ struct LetterPracticeView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("These letters can be easy to confuse. Tap to compare letter " + currentLetter.name + " with letter " + comparison.comparedLetter.name)
+                .accessibilityLabel("These letters can be easy to confuse. Tap to compare letter " + currentCharacter.name + " with letter " + comparisonName(for: comparison.comparedLetter))
             }
         }
         .padding(18)
-        .background(Theme.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .strokeBorder(Theme.border, lineWidth: 1)
-        )
-        .shadow(color: Theme.shadowColor, radius: Theme.shadowRadius, x: 0, y: Theme.shadowY)
+        .warmCard()
     }
 
     // MARK: - Reference Image
 
     @ViewBuilder
     private var referenceImageView: some View {
-        let imageName = currentLetter.referenceImageName
+        let imageName = currentCharacter.referenceImageName
         if UIImage(named: imageName) != nil {
             HStack {
                 Spacer()
                 Image(imageName)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxHeight: 140)
-                    .accessibilityLabel("Reference image for letter \(currentLetter.name)")
+                    .frame(maxHeight: 196)
+                    .accessibilityLabel("ISL reference for \(currentCharacter.accessibilityName)")
                 Spacer()
             }
             .padding(.vertical, 8)
@@ -859,203 +542,150 @@ struct LetterPracticeView: View {
 
     // MARK: - State Logic & Pipeline Processing
 
-    private func startPractice(for target: ASLLetter) {
-        poseProcessor.targetLetter = target
-        isCameraActive = true
+    private func startPractice(for target: PracticeCharacter) {
+        configureRecognition(for: target)
         cameraManager.setupAndStart(
             sampleBufferDelegate: poseProcessor,
             queue: poseProcessor.processingQueue
         )
     }
 
-    private func updateLiveTrackingAndRecognition(landmarks: [String: HandLandmark]) {
-        // 1. Hand presence check
-        guard !landmarks.isEmpty else {
-            // Hand is not in view
-            displayedRecognizedLetter = nil
-            candidateLetter = nil
-            candidateStreak = 0
-            isHandMoving = false
-            lastWristPoint = nil
-            hasHandLeftAfterMatch = true // Hand has left! Allows next match to trigger once re-entered
-            return
-        }
-
-        // 2. Measure landmark stability
-        if let wrist = landmarks["wrist"] {
-            if let last = lastWristPoint {
-                let delta = hypot(wrist.point.x - last.x, wrist.point.y - last.y)
-                isHandMoving = delta > 0.025
-            } else {
-                isHandMoving = false
-            }
-            lastWristPoint = wrist.point
-        }
-
-        // 3. Evaluate Recognition
-        // Check if target letter is matched (debounced by existing MatchDebouncer)
-        if poseProcessor.matchResult.isMatched {
-            displayedRecognizedLetter = currentLetter
-            candidateLetter = nil
-            candidateStreak = 0
-
-            // Trigger success, sound, haptic, mastery/streak updates ONCE per held pose
-            if !hasRecordedPracticeMatch && hasHandLeftAfterMatch {
-                hasRecordedPracticeMatch = true
-                hasHandLeftAfterMatch = false // Lock until hand leaves or letter changes
-                LetterMasteryManager.shared.recordPracticeSuccess(for: currentLetter)
-                DailyChallengeManager.shared.recordPracticeSuccess(for: currentLetter)
-                DailyStreakManager.shared.recordMeaningfulActivity()
-                FeedbackService.shared.playSuccess()
-            }
-            return
-        }
-
-        // If target is not matched, check if a different valid letter is formed
-        var detectedOther: ASLLetter? = nil
-        for candidate in ASLLetter.allCases where candidate != currentLetter {
-            let eval = HandPoseMatcher.evaluate(multiHandPose: poseProcessor.multiHandPose, for: candidate, motionTracker: nil)
-            if eval.isMatched {
-                detectedOther = candidate
-                break
-            }
-        }
-
-        if let other = detectedOther {
-            if candidateLetter == other {
-                candidateStreak += 1
-                if candidateStreak >= 4 { // Stably held for consecutive frames
-                    displayedRecognizedLetter = other
-                }
-            } else {
-                candidateLetter = other
-                candidateStreak = 1
-            }
+    private func configureRecognition(for target: PracticeCharacter) {
+        if isLegacyChallenge, let letter = target.alphabetLetter {
+            poseProcessor.setRecognitionTarget(.legacy(letter))
         } else {
-            candidateLetter = nil
-            candidateStreak = 0
-            displayedRecognizedLetter = nil
+            poseProcessor.setRecognitionTarget(.practice(target, attemptID: attemptID))
         }
     }
 
-    private func navigateToLetter(_ target: ASLLetter) {
-        currentLetter = target
-        poseProcessor.targetLetter = target
-        poseProcessor.resetMatch()
+    private func recordPracticeMatch(_ confirmation: ISLPracticeConfirmation? = nil) {
+        guard !hasRecordedPracticeMatch else { return }
+        if let confirmation {
+            guard practiceProgress.record(confirmation) else { return }
+        } else if !hasHandLeftAfterMatch {
+            return
+        }
+        hasRecordedPracticeMatch = true
+        hasHandLeftAfterMatch = false
+
+        if let letter = currentCharacter.alphabetLetter {
+            LetterMasteryManager.shared.recordPracticeSuccess(for: letter)
+            DailyChallengeManager.shared.recordPracticeSuccess(for: letter)
+        }
+        DailyStreakManager.shared.recordMeaningfulActivity()
+        FeedbackService.shared.playSuccess()
+    }
+
+    private func navigateToCharacter(_ target: PracticeCharacter) {
+        currentCharacter = target
+        attemptID = UUID()
+        configureRecognition(for: target)
         hasRecordedPracticeMatch = false
         hasHandLeftAfterMatch = true
-        displayedRecognizedLetter = nil
-        candidateLetter = nil
-        candidateStreak = 0
-        lastWristPoint = nil
-        isHandMoving = false
         activeComparison = nil
     }
 
-    private func advanceToNextLetter() {
-        guard let next = nextLetter else { return }
-        navigateToLetter(next)
+    private func advanceToNextCharacter() {
+        guard let next = nextCharacter else { return }
+        navigateToCharacter(next)
     }
 
-    private func goToPreviousLetter() {
-        guard let prev = previousLetter else { return }
-        navigateToLetter(prev)
+    private func goToPreviousCharacter() {
+        guard let prev = previousCharacter else { return }
+        navigateToCharacter(prev)
     }
 
     private func retryPractice() {
-        poseProcessor.resetMatch()
+        attemptID = UUID()
+        configureRecognition(for: currentCharacter)
         hasRecordedPracticeMatch = false
-        displayedRecognizedLetter = nil
-        candidateLetter = nil
-        candidateStreak = 0
     }
 
-    private var previousLetter: ASLLetter? {
-        let all = ASLLetter.allCases
-        guard let idx = all.firstIndex(of: currentLetter), idx > 0 else {
-            return nil
-        }
-        return all[idx - 1]
+    private var previousCharacter: PracticeCharacter? { currentCharacter.neighbor(at: -1) }
+
+    private var nextCharacter: PracticeCharacter? { currentCharacter.neighbor(at: 1) }
+
+    private func comparisonName(for letter: ISLLetter) -> String {
+        currentCharacter.category == .lowercase ? letter.name.lowercased() : letter.name
     }
 
-    private var nextLetter: ASLLetter? {
-        let all = ASLLetter.allCases
-        guard let idx = all.firstIndex(of: currentLetter), idx + 1 < all.count else {
-            return nil
-        }
-        return all[idx + 1]
+    private var recognitionHeadline: String {
+        if isLegacyChallenge { return isTargetMatched ? "Legacy ASL match" : "Legacy ASL challenge" }
+        if isTargetMatched { return "Correct! \(currentCharacter.title) recognized." }
+        return liveRecognitionStateText
     }
 
-    private var inconclusiveHint: String {
-        if isHandMoving {
-            return "Hold your hand steady in camera view."
+    private var recognitionDetail: String {
+        if isLegacyChallenge {
+            if isTargetMatched { return "Counted toward your daily challenge." }
+            if case .incorrect(let hint) = feedback { return hint }
+            return "Show the letter to the legacy ASL matcher."
         }
-        if let hint = poseProcessor.matchResult.hint {
+
+        switch feedback {
+        case .noHand:
+            return "Move your signing hand into the camera frame."
+        case .evaluating:
+            return "Keep your fingertips and wrist in view."
+        case .holdSteady:
+            return "Hold the gesture in place for a moment."
+        case .incorrect(let hint), .cannotVerify(let hint):
             return hint
+        case .correct:
+            guard let record = practiceProgress.record(for: currentCharacter) else {
+                return "Your hand position matches the reference in the camera view."
+            }
+            let count = record.count.formatted()
+            return record.count == 1 ? "Saved as your first confirmed practice." : "\(count) confirmed practices saved."
+        case .unsupported:
+            if currentCharacter.alphabetLetter == .i {
+                return "This sign needs a hand-to-face check. Use the reference to practice."
+            }
+            return "Use the reference and your camera view to practice this sign."
         }
-        return "Position fingers to match the reference instruction."
     }
 
     private var liveRecognitionStateText: String {
-        if poseProcessor.landmarks.isEmpty {
-            return "No Hand Detected"
+        switch feedback {
+        case .noHand: "No Hand Detected"
+        case .evaluating: "Evaluating"
+        case .holdSteady: "Hold Steady"
+        case .incorrect: "Adjust Gesture"
+        case .cannotVerify: "Cannot Verify"
+        case .correct: isLegacyChallenge ? "Legacy Match" : "Correct Gesture"
+        case .unsupported: "Recognition Pending"
         }
-        if displayedRecognizedLetter != nil {
-            return "Letter Recognized"
-        }
-        if isHandMoving || poseProcessor.matchResult.state == .adjustYourFingers {
-            return "Hold Steady"
-        }
-        return "Recognizing…"
     }
 
     private var liveRecognitionStateIcon: String {
-        if poseProcessor.landmarks.isEmpty {
-            return "hand.wave"
+        switch feedback {
+        case .noHand: "hand.wave"
+        case .evaluating: "sparkles"
+        case .holdSteady: "hand.raised.fill"
+        case .incorrect: "exclamationmark.circle"
+        case .cannotVerify: "questionmark.circle"
+        case .correct: "checkmark.circle.fill"
+        case .unsupported: "info.circle"
         }
-        if displayedRecognizedLetter != nil {
-            return "checkmark.circle.fill"
-        }
-        if isHandMoving || poseProcessor.matchResult.state == .adjustYourFingers {
-            return "hand.raised.fill"
-        }
-        return "sparkles"
     }
 
     private var liveRecognitionStateColor: Color {
-        if poseProcessor.landmarks.isEmpty {
-            return Theme.secondaryText
+        switch feedback {
+        case .noHand, .unsupported: Theme.secondaryText
+        case .correct: Theme.sage
+        case .incorrect: Theme.rose
+        case .holdSteady, .cannotVerify: Theme.amber
+        case .evaluating: Theme.terracotta
         }
-        if displayedRecognizedLetter != nil {
-            return displayedRecognizedLetter == currentLetter ? Theme.sage : Theme.amber
-        }
-        if isHandMoving || poseProcessor.matchResult.state == .adjustYourFingers {
-            return Theme.amber
-        }
-        return Theme.terracotta
-    }
-
-    private var recognizedLetterBoxColor: Color {
-        if let rec = displayedRecognizedLetter {
-            return (rec == currentLetter ? Theme.sage : Theme.amber).opacity(0.14)
-        }
-        return Theme.fieldSurface
     }
 
     private var cameraBorderColor: Color {
-        if poseProcessor.landmarks.isEmpty {
-            return Theme.border
+        switch feedback {
+        case .noHand, .unsupported: Theme.border
+        case .correct: Theme.sage
+        case .incorrect, .cannotVerify, .holdSteady: Theme.amber
+        case .evaluating: Theme.peach
         }
-        if displayedRecognizedLetter == currentLetter {
-            return Theme.sage
-        }
-        if displayedRecognizedLetter != nil {
-            return Theme.amber
-        }
-        if isHandMoving || poseProcessor.matchResult.state == .adjustYourFingers {
-            return Theme.amber
-        }
-        return Theme.peach
     }
 }
 
@@ -1070,145 +700,41 @@ struct LetterPracticeView: View {
 
 struct SimilarLetterComparison: Identifiable {
     let id = UUID()
-    let targetLetter: ASLLetter
-    let comparedLetter: ASLLetter
+    let targetLetter: ISLLetter
+    let comparedLetter: ISLLetter
     let differenceExplanation: String
     let targetKeyPoint: String
     let comparedKeyPoint: String
 
-    static func comparison(for letter: ASLLetter) -> SimilarLetterComparison? {
+    static func comparison(for letter: ISLLetter) -> SimilarLetterComparison? {
+        let pair: (ISLLetter, ISLLetter)
+        let difference: String
+
         switch letter {
-        case .m:
-            return SimilarLetterComparison(
-                targetLetter: .m,
-                comparedLetter: .n,
-                differenceExplanation: "Both letters tuck the thumb into a fist under folded fingers. For 'M', three fingers fold over the thumb. For 'N', only two fingers fold over the thumb.",
-                targetKeyPoint: "Thumb tucked under 3 fingers (index, middle, ring).",
-                comparedKeyPoint: "Thumb tucked under only 2 fingers (index, middle)."
-            )
-        case .n:
-            return SimilarLetterComparison(
-                targetLetter: .n,
-                comparedLetter: .m,
-                differenceExplanation: "Both letters tuck the thumb into a fist under folded fingers. For 'N', two fingers fold over the thumb. For 'M', three fingers fold over the thumb.",
-                targetKeyPoint: "Thumb tucked under 2 fingers (index, middle).",
-                comparedKeyPoint: "Thumb tucked under 3 fingers (index, middle, ring)."
-            )
-        case .u:
-            return SimilarLetterComparison(
-                targetLetter: .u,
-                comparedLetter: .v,
-                differenceExplanation: "Both letters extend the index and middle fingers straight up. For 'U', hold both fingers pressed together. For 'V', spread them apart in a 'V' shape.",
-                targetKeyPoint: "Index and middle fingers pressed tightly together.",
-                comparedKeyPoint: "Index and middle fingers spread apart into a 'V'."
-            )
-        case .v:
-            return SimilarLetterComparison(
-                targetLetter: .v,
-                comparedLetter: .u,
-                differenceExplanation: "Both letters extend the index and middle fingers straight up. For 'V', spread both fingers apart in a 'V' shape. For 'U', hold both fingers pressed tightly together.",
-                targetKeyPoint: "Index and middle fingers spread apart into a 'V'.",
-                comparedKeyPoint: "Index and middle fingers pressed tightly together."
-            )
-        case .a:
-            return SimilarLetterComparison(
-                targetLetter: .a,
-                comparedLetter: .s,
-                differenceExplanation: "Both letters form a fist. For 'A', your thumb rests upright along the outer side of your index finger. For 'S', your thumb wraps across the front of your curled fingers.",
-                targetKeyPoint: "Thumb rests upright along the outer side of index finger.",
-                comparedKeyPoint: "Thumb wraps firmly across the front of curled fingers."
-            )
-        case .s:
-            return SimilarLetterComparison(
-                targetLetter: .s,
-                comparedLetter: .a,
-                differenceExplanation: "Both letters form a fist. For 'S', your thumb wraps across the front of your curled fingers. For 'A', your thumb rests upright along the outer side of your index finger.",
-                targetKeyPoint: "Thumb wraps firmly across the front of curled fingers.",
-                comparedKeyPoint: "Thumb rests upright along the outer side of index finger."
-            )
-        case .g:
-            return SimilarLetterComparison(
-                targetLetter: .g,
-                comparedLetter: .h,
-                differenceExplanation: "Both letters point horizontally. For 'G', only the index finger and thumb extend parallel. For 'H', both index and middle fingers extend forward together.",
-                targetKeyPoint: "Only index finger and thumb extend horizontally.",
-                comparedKeyPoint: "Both index and middle fingers extend forward together."
-            )
-        case .h:
-            return SimilarLetterComparison(
-                targetLetter: .h,
-                comparedLetter: .g,
-                differenceExplanation: "Both letters point horizontally. For 'H', both index and middle fingers extend forward together. For 'G', only the index finger extends forward parallel to the thumb.",
-                targetKeyPoint: "Both index and middle fingers extend forward together.",
-                comparedKeyPoint: "Only index finger and thumb extend horizontally."
-            )
-        case .d:
-            return SimilarLetterComparison(
-                targetLetter: .d,
-                comparedLetter: .f,
-                differenceExplanation: "For 'D', your index finger points straight up while the other three fingers touch the thumb. For 'F', the index finger and thumb touch in an 'OK' circle while the other three fingers stand upright.",
-                targetKeyPoint: "Index finger points straight up; other 3 fingers touch thumb.",
-                comparedKeyPoint: "Index and thumb touch in a circle; 3 fingers stand straight up."
-            )
-        case .f:
-            return SimilarLetterComparison(
-                targetLetter: .f,
-                comparedLetter: .d,
-                differenceExplanation: "For 'F', your index finger and thumb touch in an 'OK' circle while the other three fingers stand upright. For 'D', your index finger points straight up while the other three fingers touch the thumb.",
-                targetKeyPoint: "Index and thumb touch in a circle; 3 fingers stand straight up.",
-                comparedKeyPoint: "Index finger points straight up; other 3 fingers touch thumb."
-            )
-        case .k:
-            return SimilarLetterComparison(
-                targetLetter: .k,
-                comparedLetter: .p,
-                differenceExplanation: "'K' and 'P' share the exact same finger shape (index upright, middle angled forward, thumb at the base). For 'K', the hand points upright. For 'P', the hand tilts downward.",
-                targetKeyPoint: "Handshape points upright towards the ceiling.",
-                comparedKeyPoint: "Handshape tilted forward and pointing downward."
-            )
-        case .p:
-            return SimilarLetterComparison(
-                targetLetter: .p,
-                comparedLetter: .k,
-                differenceExplanation: "'P' and 'K' share the exact same finger shape. For 'P', the hand tilts downward towards the floor. For 'K', the hand points upright towards the ceiling.",
-                targetKeyPoint: "Handshape tilted forward and pointing downward.",
-                comparedKeyPoint: "Handshape points upright towards the ceiling."
-            )
-        case .c:
-            return SimilarLetterComparison(
-                targetLetter: .c,
-                comparedLetter: .o,
-                differenceExplanation: "Both letters curve the hand into a rounded shape. For 'C', the hand stays open without fingertips touching the thumb. For 'O', all fingertips touch the thumb to close the circle.",
-                targetKeyPoint: "Open curved hand shape; fingertips and thumb stay apart.",
-                comparedKeyPoint: "Closed circle; all fingertips touch the thumb."
-            )
-        case .o:
-            return SimilarLetterComparison(
-                targetLetter: .o,
-                comparedLetter: .c,
-                differenceExplanation: "Both letters curve the hand into a rounded shape. For 'O', all fingertips touch the thumb to form a closed circle. For 'C', the hand stays open without fingertips touching the thumb.",
-                targetKeyPoint: "Closed circle; all fingertips touch the thumb.",
-                comparedKeyPoint: "Open curved hand shape; fingertips and thumb stay apart."
-            )
-        case .i:
-            return SimilarLetterComparison(
-                targetLetter: .i,
-                comparedLetter: .j,
-                differenceExplanation: "Both letters feature the extended little finger. For 'I', the hand is held stationary upright in place. For 'J', the little finger traces a curved 'J' motion downward in the air.",
-                targetKeyPoint: "Little finger held stationary upright in place.",
-                comparedKeyPoint: "Little finger traces the 'J' curve in the air."
-            )
-        case .j:
-            return SimilarLetterComparison(
-                targetLetter: .j,
-                comparedLetter: .i,
-                differenceExplanation: "Both letters feature the extended little finger. For 'J', the little finger traces a curved 'J' motion through the air. For 'I', the hand is held stationary upright in place.",
-                targetKeyPoint: "Little finger traces the 'J' curve in the air.",
-                comparedKeyPoint: "Little finger held stationary upright in place."
-            )
+        case .m, .n:
+            pair = (.m, .n)
+            difference = "Count the fingers resting on the open palm. M uses three and N uses two."
+        case .u, .v:
+            pair = (.u, .v)
+            difference = "Look for the thumb. It stays raised in U and folds across the curled fingers in V."
+        case .c, .o:
+            pair = (.c, .o)
+            difference = "In C, the fingertips leave an opening. In O, they meet the thumb to close it."
+        case .d, .p:
+            pair = (.d, .p)
+            difference = "The curved hand sits against the side of the upright index finger in D and meets its tip in P."
         default:
             return nil
         }
+
+        let other = letter == pair.0 ? pair.1 : pair.0
+        return SimilarLetterComparison(
+            targetLetter: letter,
+            comparedLetter: other,
+            differenceExplanation: difference,
+            targetKeyPoint: letter.instruction,
+            comparedKeyPoint: other.instruction
+        )
     }
 }
 
@@ -1216,6 +742,7 @@ struct SimilarLetterComparison: Identifiable {
 
 struct SimilarLetterComparisonPopupView: View {
     let comparison: SimilarLetterComparison
+    let usesLowercase: Bool
     let onDismiss: () -> Void
 
     var body: some View {
@@ -1227,7 +754,7 @@ struct SimilarLetterComparisonPopupView: View {
                         .font(.headline)
                         .foregroundStyle(Theme.terracotta)
 
-                    Text("Compare: " + comparison.targetLetter.name + " vs " + comparison.comparedLetter.name)
+                    Text("Compare: " + letterName(comparison.targetLetter) + " vs " + letterName(comparison.comparedLetter))
                         .font(.headline)
                         .fontWeight(.bold)
                         .foregroundStyle(Theme.primaryText)
@@ -1254,7 +781,7 @@ struct SimilarLetterComparisonPopupView: View {
             // Content
             ScrollView {
                 VStack(spacing: 16) {
-                    // Side-by-side ASL reference cards
+                    // Side-by-side ISL reference cards
                     HStack(alignment: .top, spacing: 12) {
                         comparisonLetterCard(
                             letter: comparison.targetLetter,
@@ -1327,8 +854,12 @@ struct SimilarLetterComparisonPopupView: View {
         .padding(.horizontal, 20)
     }
 
+    private func letterName(_ letter: ISLLetter) -> String {
+        usesLowercase ? letter.name.lowercased() : letter.name
+    }
+
     private func comparisonLetterCard(
-        letter: ASLLetter,
+        letter: ISLLetter,
         badgeTitle: String,
         badgeColor: Color,
         keyPoint: String
@@ -1336,7 +867,7 @@ struct SimilarLetterComparisonPopupView: View {
         VStack(spacing: 8) {
             // Letter Badge & Label
             HStack(spacing: 6) {
-                Text(letter.name)
+                Text(letterName(letter))
                     .font(.system(size: 16, weight: .black, design: .rounded))
                     .foregroundStyle(.white)
                     .frame(width: 28, height: 28)
@@ -1365,7 +896,7 @@ struct SimilarLetterComparisonPopupView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(Theme.border, lineWidth: 1)
                     )
-                    .accessibilityLabel("Reference image for letter " + letter.name)
+                    .accessibilityLabel("ISL reference for " + (usesLowercase ? "lowercase " : "uppercase ") + letterName(letter))
             } else {
                 Text("No Image")
                     .font(.caption)

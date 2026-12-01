@@ -18,39 +18,33 @@ enum AlphabetExplorerMasteryFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// Compact centered modal popup providing a clean, comprehensive A–Z Alphabet Explorer grid in Practice Mode.
-/// Displays all 26 letters with existing ASL reference images and live mastery status,
-/// highlights the currently practiced letter, and allows immediate navigation to any letter on tap.
+/// Searchable practice grid with reference images and the original uppercase mastery filters.
 struct AlphabetExplorerPopupView: View {
     @Binding var isPresented: Bool
-    var currentLetter: ASLLetter? = nil
-    var onSelectLetter: (ASLLetter) -> Void
+    let currentCharacter: PracticeCharacter
+    var onSelectCharacter: (PracticeCharacter) -> Void
 
     @ObservedObject private var masteryManager = LetterMasteryManager.shared
     @State private var searchText: String = ""
     @State private var selectedFilter: AlphabetExplorerMasteryFilter = .all
 
-    private var filteredLetters: [ASLLetter] {
-        ASLLetter.allCases.filter { letter in
-            // Search text filter
-            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let matchesSearch = query.isEmpty || letter.name.localizedCaseInsensitiveContains(query)
+    private var category: PracticeCategory { currentCharacter.category }
 
-            // Mastery status filter
+    private var title: String { category == .uppercase ? "Alphabet Explorer" : category.rawValue }
+
+    private var filteredCharacters: [PracticeCharacter] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return category.characters.filter { character in
+            guard query.isEmpty || character.name.localizedCaseInsensitiveContains(query) else { return false }
+            guard let letter = character.legacyLetter else { return true }
             let status = masteryManager.status(for: letter)
-            let matchesMastery: Bool
-            switch selectedFilter {
-            case .all:
-                matchesMastery = true
-            case .mastered:
-                matchesMastery = (status == .mastered)
-            case .learning:
-                matchesMastery = (status == .learning)
-            case .new:
-                matchesMastery = (status == .new)
-            }
 
-            return matchesSearch && matchesMastery
+            switch selectedFilter {
+            case .all: return true
+            case .mastered: return status == .mastered
+            case .learning: return status == .learning
+            case .new: return status == .new
+            }
         }
     }
 
@@ -88,12 +82,12 @@ struct AlphabetExplorerPopupView: View {
                     .font(.headline)
                     .foregroundStyle(Theme.terracotta)
 
-                Text("Alphabet Explorer")
+                Text(title)
                     .font(.headline)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.primaryText)
 
-                Text("\(filteredLetters.count) of 26")
+                Text("\(filteredCharacters.count) of \(category.characters.count)")
                     .font(.caption2)
                     .fontWeight(.bold)
                     .padding(.horizontal, 8)
@@ -116,7 +110,7 @@ struct AlphabetExplorerPopupView: View {
                     .foregroundStyle(Theme.secondaryText.opacity(0.8))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close Alphabet Explorer")
+            .accessibilityLabel("Close character grid")
         }
         .padding(.horizontal, 20)
         .padding(.top, 18)
@@ -135,7 +129,7 @@ struct AlphabetExplorerPopupView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.secondaryText)
 
-                    TextField("Search letters (e.g. A, B, C)...", text: $searchText)
+                    TextField(category == .numbers ? "Search numbers" : "Search letters", text: $searchText)
                         .font(.system(size: 14, design: .rounded))
                         .foregroundStyle(Theme.primaryText)
                         .autocorrectionDisabled()
@@ -162,34 +156,29 @@ struct AlphabetExplorerPopupView: View {
                         .strokeBorder(Theme.border, lineWidth: 1)
                 )
 
-                // Mastery Status Filter Chips
-                HStack(spacing: 6) {
-                    filterChip(title: "All", count: ASLLetter.allCases.count, filter: .all, color: Theme.terracotta)
-                    filterChip(title: "Mastered", count: masteryManager.masteredCount, filter: .mastered, color: Theme.masteryMastered)
-                    filterChip(title: "Learning", count: masteryManager.learningCount, filter: .learning, color: Theme.masteryLearning)
-                    filterChip(title: "New", count: masteryManager.newCount, filter: .new, color: Theme.masteryNew)
+                if category == .uppercase {
+                    HStack(spacing: 6) {
+                        filterChip(title: "All", count: ISLLetter.allCases.count, filter: .all, color: Theme.terracotta)
+                        filterChip(title: "Mastered", count: masteryManager.masteredCount, filter: .mastered, color: Theme.masteryMastered)
+                        filterChip(title: "Learning", count: masteryManager.learningCount, filter: .learning, color: Theme.masteryLearning)
+                        filterChip(title: "New", count: masteryManager.newCount, filter: .new, color: Theme.masteryNew)
+                    }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
 
             // Grid Content / Empty State
-            if filteredLetters.isEmpty {
+            if filteredCharacters.isEmpty {
                 VStack(spacing: 12) {
                     Spacer()
                     Image(systemName: "text.magnifyingglass")
                         .font(.system(size: 38))
                         .foregroundStyle(Theme.secondaryText.opacity(0.6))
 
-                    Text("No matching letters found")
+                    Text("No matching characters")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.primaryText)
-
-                    Text("No letters match your search query or filter selection.")
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 30)
 
                     Button {
                         FeedbackService.shared.playTap()
@@ -216,8 +205,8 @@ struct AlphabetExplorerPopupView: View {
                         columns: [GridItem(.adaptive(minimum: 95, maximum: 130), spacing: 10)],
                         spacing: 10
                     ) {
-                        ForEach(filteredLetters) { letter in
-                            letterGridCard(for: letter)
+                        ForEach(filteredCharacters) { character in
+                            characterGridCard(for: character)
                         }
                     }
                     .padding(.horizontal, 20)
@@ -263,16 +252,16 @@ struct AlphabetExplorerPopupView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Letter Grid Card
+    // MARK: - Character Grid Card
 
-    private func letterGridCard(for letter: ASLLetter) -> some View {
-        let status = masteryManager.status(for: letter)
-        let isCurrent = (letter == currentLetter)
-        let imageName = letter.referenceImageName
+    private func characterGridCard(for character: PracticeCharacter) -> some View {
+        let status = character.legacyLetter.map { masteryManager.status(for: $0) }
+        let isCurrent = (character == currentCharacter)
+        let imageName = character.referenceImageName
 
         return Button {
             FeedbackService.shared.playTap()
-            onSelectLetter(letter)
+            onSelectCharacter(character)
             withAnimation(.easeInOut(duration: 0.2)) {
                 isPresented = false
             }
@@ -280,11 +269,11 @@ struct AlphabetExplorerPopupView: View {
             VStack(spacing: 6) {
                 // Top row: Letter badge, Practising chip (if current), and mastery icon
                 HStack(spacing: 4) {
-                    Text(letter.name)
+                    Text(character.name)
                         .font(.system(size: 14, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
                         .frame(width: 24, height: 24)
-                        .background(isCurrent ? Theme.terracotta : status.badgeColor)
+                        .background(isCurrent ? Theme.terracotta : (status?.badgeColor ?? Theme.secondaryText))
                         .clipShape(Circle())
 
                     if isCurrent {
@@ -299,12 +288,14 @@ struct AlphabetExplorerPopupView: View {
 
                     Spacer()
 
-                    Image(systemName: status.iconName)
-                        .font(.system(size: 11))
-                        .foregroundStyle(status.badgeColor)
+                    if let status {
+                        Image(systemName: status.iconName)
+                            .font(.system(size: 11))
+                            .foregroundStyle(status.badgeColor)
+                    }
                 }
 
-                // Center: ASL Reference Image or Empty State
+                // Center: ISL Reference Image or Empty State
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.white)
@@ -333,15 +324,16 @@ struct AlphabetExplorerPopupView: View {
                 }
                 .frame(height: 64)
 
-                // Bottom row: Mastery label
-                Text(status.rawValue)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(status.badgeColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .frame(maxWidth: .infinity)
-                    .background(status.badgeColor.opacity(0.12))
-                    .clipShape(Capsule())
+                if let status {
+                    Text(status.rawValue)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(status.badgeColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .frame(maxWidth: .infinity)
+                        .background(status.badgeColor.opacity(0.12))
+                        .clipShape(Capsule())
+                }
             }
             .padding(8)
             .background(isCurrent ? Theme.peach.opacity(0.25) : Theme.fieldSurface)
@@ -353,10 +345,7 @@ struct AlphabetExplorerPopupView: View {
             .shadow(color: isCurrent ? Theme.terracotta.opacity(0.25) : Color.clear, radius: 8, x: 0, y: 3)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(
-            isCurrent
-                ? "Letter \(letter.name), Currently Practising, Mastery: \(status.rawValue). Tap to select."
-                : "Letter \(letter.name), Mastery: \(status.rawValue). Tap to practise."
-        )
+        .accessibilityLabel(status.map { "\(character.accessibilityName), mastery \($0.rawValue)" } ?? character.accessibilityName)
+        .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
     }
 }

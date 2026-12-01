@@ -46,7 +46,7 @@ enum LetterMasteryStatus: String, Codable, CaseIterable, Identifiable {
         case .learning:
             return "Practicing in progress"
         case .mastered:
-            return "Sign verified & mastered"
+            return "Mastery threshold reached with legacy matching"
         }
     }
 }
@@ -78,7 +78,7 @@ struct LetterMasteryRecord: Codable, Identifiable, Equatable {
         practiceSuccessCount + quizCorrectCount
     }
 
-    /// Computed mastery state based on consistent, verified threshold.
+    /// Computed mastery state based on the existing practice and quiz thresholds.
     /// A letter requires at least 3 successful recognitions across practice and quizzes to become Mastered.
     var status: LetterMasteryStatus {
         if practiceSuccessCount == 0 && quizAttemptCount == 0 {
@@ -116,7 +116,7 @@ final class LetterMasteryManager: ObservableObject {
         }
 
         // Ensure all 26 letters (A–Z) have an initialized record
-        for letter in ASLLetter.allCases {
+        for letter in ISLLetter.allCases {
             let key = letter.name
             if loaded[key] == nil {
                 loaded[key] = LetterMasteryRecord(letter: key)
@@ -164,7 +164,7 @@ final class LetterMasteryManager: ObservableObject {
     // MARK: - Mutation Methods
 
     /// Records a successful recognition in Letter Practice mode.
-    func recordPracticeSuccess(for letter: ASLLetter) {
+    func recordPracticeSuccess(for letter: ISLLetter) {
         let key = letter.name
         var rec = records[key] ?? LetterMasteryRecord(letter: key)
         rec.practiceSuccessCount += 1
@@ -174,7 +174,7 @@ final class LetterMasteryManager: ObservableObject {
     }
 
     /// Records an evaluated question from Quiz mode.
-    func recordQuizAttempt(for letter: ASLLetter, isCorrect: Bool) {
+    func recordQuizAttempt(for letter: ISLLetter, isCorrect: Bool) {
         let key = letter.name
         var rec = records[key] ?? LetterMasteryRecord(letter: key)
         rec.quizAttemptCount += 1
@@ -189,7 +189,7 @@ final class LetterMasteryManager: ObservableObject {
     /// Resets all letter mastery tracking back to initial state.
     func resetMastery() {
         var clean: [String: LetterMasteryRecord] = [:]
-        for letter in ASLLetter.allCases {
+        for letter in ISLLetter.allCases {
             clean[letter.name] = LetterMasteryRecord(letter: letter.name)
         }
         records = clean
@@ -198,11 +198,11 @@ final class LetterMasteryManager: ObservableObject {
 
     // MARK: - Aggregate Queries
 
-    func record(for letter: ASLLetter) -> LetterMasteryRecord {
+    func record(for letter: ISLLetter) -> LetterMasteryRecord {
         records[letter.name] ?? LetterMasteryRecord(letter: letter.name)
     }
 
-    func status(for letter: ASLLetter) -> LetterMasteryStatus {
+    func status(for letter: ISLLetter) -> LetterMasteryStatus {
         record(for: letter).status
     }
 
@@ -219,7 +219,7 @@ final class LetterMasteryManager: ObservableObject {
     }
 
     var totalLetters: Int {
-        ASLLetter.allCases.count
+        ISLLetter.allCases.count
     }
 
     var progressPercentage: Int {
@@ -228,9 +228,9 @@ final class LetterMasteryManager: ObservableObject {
     }
 
     /// Returns letters that still need practice (Letters in 'Learning' state first, followed by 'New').
-    var lettersNeedingPractice: [ASLLetter] {
-        let learningLetters = ASLLetter.allCases.filter { status(for: $0) == .learning }
-        let newLetters = ASLLetter.allCases.filter { status(for: $0) == .new }
+    var lettersNeedingPractice: [ISLLetter] {
+        let learningLetters = ISLLetter.allCases.filter { status(for: $0) == .learning }
+        let newLetters = ISLLetter.allCases.filter { status(for: $0) == .new }
         return learningLetters + newLetters
     }
 }
