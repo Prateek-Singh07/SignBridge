@@ -8,7 +8,7 @@ enum ISLMatchingChecks {
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--check-restored" {
             let defaults = UserDefaults(suiteName: CommandLine.arguments[2])!
             let restored = PracticeProgressStore(defaults: defaults)
-            expect(restored.total == 12, "confirmed practices restored in a fresh process")
+            expect(restored.total == 12, "confirmed practices restored in a fresh process (got \(restored.total))")
             expect(restored.record(for: .lowercase(.l))?.count == 2, "separate lowercase progress restored")
             expect(restored.record(for: .uppercase(.l))?.count == 1, "uppercase progress restored")
             expect(restored.record(for: .number(.five))?.count == 1, "number progress restored")
@@ -52,6 +52,8 @@ enum ISLMatchingChecks {
 
         checkBeginnerSensitivity(positives, frameSize: size)
         try checkPhotoLandmarks()
+        try checkRepairLandmarks()
+        try checkFinalLetterPairs()
         let oneHand = single(l)
         checkProjectedCurl(oneHand.hands[0], frameSize: size)
         let missingIntermediate = MultiHandPose(hands: [withLowConfidence(oneHand.hands[0], joint: "index_dip")])
@@ -149,8 +151,9 @@ enum ISLMatchingChecks {
         let portraitL = MultiHandPose(hands: [l.hand(indexBase: center, frame: portrait)])
         expect(ISLHandPoseMatcher.assess(.uppercase(.l), pose: portraitL, frameSize: portrait) == .matching,
                "accept the same geometry in portrait")
-        expect(ISLHandPoseMatcher.assess(.uppercase(.i), pose: single(one), frameSize: size) == .unsupported,
-               "I requires face-relative information")
+        if case .uncertain = ISLHandPoseMatcher.assess(.uppercase(.i), pose: single(one), frameSize: size) {} else {
+            fatalError("I requires measured face-relative information")
+        }
         expect(ISLHandPoseMatcher.assess(.number(.five), pose: .empty, frameSize: size) == .noHand, "no hands")
 
         let pose = single(l)
@@ -206,9 +209,11 @@ enum ISLMatchingChecks {
         expect(progress.total == 0, "new practice store is empty")
 
         let supported = PracticeCategory.allCases.flatMap(\.characters).filter(ISLHandPoseMatcher.supports)
-        let newLetters: [ISLLetter] = [.a, .b, .c, .d, .e, .f, .g, .o, .p, .u, .z]
+        let newLetters: [ISLLetter] = [.a, .b, .c, .d, .e, .f, .g, .i, .j, .k, .m, .n, .o, .p, .q, .r, .u, .y, .z]
         let addedCases = newLetters.flatMap { [PracticeCharacter.uppercase($0), .lowercase($0)] }
-        expect(Set(supported) == Set(positives.map(\.0) + addedCases), "recognition coverage matches the tested items")
+        let addedNumerals: [ISLNumber] = [.three, .four, .six, .seven, .eight, .nine]
+        expect(Set(supported) == Set(positives.map(\.0) + addedCases + addedNumerals.map(PracticeCharacter.number)),
+               "recognition coverage matches the tested items")
         expect(Set(PracticeCategory.allCases.flatMap(\.characters).map(\.practiceProgressKey)).count == 61,
                "practice progress keys are distinct")
         for category in PracticeCategory.allCases {
@@ -305,8 +310,10 @@ enum ISLMatchingChecks {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/isl-vision-poses.json")
         let photos = try JSONDecoder().decode([VisionSample].self, from: Data(contentsOf: fixture))
-        let reference = photos.filter { $0.item.hasPrefix("Validation/") && $0.kind == nil }
-        expect(Set(reference.map(\.sign)) == Set([.a, .b, .c, .d, .e, .f, .g, .l, .o, .p, .u, .z]),
+        let reference = photos.filter {
+            ($0.item.hasPrefix("Validation/") || $0.item == "Testing/J/215.jpg") && $0.kind == nil
+        }
+        expect(Set(reference.map(\.sign)) == Set([.a, .b, .c, .d, .e, .f, .g, .j, .l, .o, .p, .u, .z]),
                "each new letter and L needs a real Vision fixture")
         let suite = "signbridge-alphabet-checks-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
@@ -348,7 +355,7 @@ enum ISLMatchingChecks {
             let assessment = ISLHandPoseMatcher.assess(.lowercase(letter), pose: sample.pose, frameSize: sample.frame)
             expect(assessment != .matching, "\(competitor) must not confirm \(letter.name)")
         }
-        expect(PracticeProgressStore(defaults: defaults).total == 24, "restore real-landmark completions for both cases")
+        expect(PracticeProgressStore(defaults: defaults).total == 26, "restore real-landmark completions for both cases")
         for sample in photos where sample.kind == "recovery" {
             for target in [PracticeCharacter.uppercase(sample.sign), .lowercase(sample.sign)] {
                 var evaluation = ISLPracticeEvaluation(character: target, attemptID: UUID())
@@ -358,7 +365,60 @@ enum ISLMatchingChecks {
                 }
             }
         }
-        print("Passed Vision photo landmarks for 12 letters in both written cases with matching, rejection, and progress checks.")
+        print("Passed Vision photo landmarks for 13 letters in both written cases with matching, rejection, and progress checks.")
+    }
+
+    private static func checkRepairLandmarks() throws {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let decoder = JSONDecoder()
+        let photos = try decoder.decode([VisionSample].self, from: Data(contentsOf: directory.appendingPathComponent("isl-practice-repair-poses.json")))
+        let alphabet = try decoder.decode([VisionSample].self, from: Data(contentsOf: directory.appendingPathComponent("isl-vision-poses.json")))
+        let wrong = alphabet.first { $0.sign == .v }!
+        let suite = "SignBridge.PracticeRepairs.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = PracticeProgressStore(defaults: defaults)
+        var count = 0
+        for photo in photos {
+            let targets: [PracticeCharacter]
+            if let value = Int(photo.letter), let number = ISLNumber(rawValue: value) {
+                if [1, 2, 5].contains(value) { continue }
+                targets = [.number(number)]
+            } else {
+                targets = [.uppercase(photo.sign), .lowercase(photo.sign)]
+            }
+            for target in targets {
+                let slightlyTilted = transform(photo.pose, in: photo.frame, scale: 0.96, angle: .pi / 150)
+                for pose in [photo.pose, mirrored(photo.pose), slightlyTilted] {
+                    expect(ISLHandPoseMatcher.assess(target, pose: pose, frameSize: photo.frame) == .matching,
+                           "match \(target.name) from \(photo.item)")
+                }
+                let competitors = target.alphabetLetter == nil ? photos : photos + alphabet
+                for other in competitors where other.letter != photo.letter {
+                    expect(ISLHandPoseMatcher.assess(target, pose: other.pose, frameSize: other.frame) != .matching,
+                           "\(target.name) must reject \(other.item)")
+                }
+                var evaluation = ISLPracticeEvaluation(character: target, attemptID: UUID())
+                for frame in 0..<3 {
+                    let result = evaluation.evaluate(pose: wrong.pose, frameSize: wrong.frame, at: Double(frame) / 20)
+                    expect(result.confirmation == nil, "incorrect pose must not confirm \(target.name)")
+                }
+                for frame in 3...10 {
+                    let result = evaluation.evaluate(pose: slightlyTilted, frameSize: photo.frame, at: Double(frame) / 20)
+                    expect(result.acceptedFrames == frame - 2, "show hold progress for \(target.name)")
+                    expect((result.confirmation != nil) == (frame == 10), "require the full hold for \(target.name)")
+                    if let event = result.confirmation {
+                        expect(event.character == target && progress.record(event), "save \(target.name)")
+                        expect(!progress.record(event), "ignore duplicate \(target.name)")
+                    }
+                }
+                expect(PracticeProgressStore(defaults: defaults).record(for: target)?.count == 1,
+                       "reload \(target.practiceProgressKey)")
+                count += 1
+            }
+        }
+        expect(count == 18 && progress.total == count, "all repaired practice IDs were verified")
+        print("Passed 18 repaired practice IDs with photo landmarks, competitors, hold progress, and persisted completion.")
     }
 
     private static func checkProjectedCurl(_ hand: DetectedHand, frameSize: CGSize) {
@@ -578,7 +638,7 @@ enum ISLMatchingChecks {
     }
 }
 
-private struct HandFixture {
+struct HandFixture {
     let raised: Int
     var thumbOut = false
 

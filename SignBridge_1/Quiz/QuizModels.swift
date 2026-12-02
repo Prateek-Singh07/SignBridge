@@ -62,11 +62,11 @@ struct QuizResult: Equatable {
     var feedbackDescription: String {
         switch percentage {
         case 100:
-            return "The legacy matcher accepted every answer."
+            return "You answered every question correctly."
         case 80...99:
-            return "The legacy matcher accepted most answers. Review the letters you missed."
+            return "You answered most questions correctly. Review the letters you missed."
         case 60...79:
-            return "The legacy matcher accepted several answers. Review the letters you missed."
+            return "You answered several questions correctly. Review the letters you missed."
         case 40...59:
             return "You are getting there! Some letters can be tricky to distinguish. Use Practice Mode with real-time skeleton feedback to hone your skills."
         default:
@@ -88,7 +88,7 @@ enum QuizGenerator {
 
         while selected.count < count {
             if pool.isEmpty {
-                pool = ISLLetter.allCases.shuffled()
+                pool = ISLLetter.allCases.filter { ISLHandPoseMatcher.supports(.uppercase($0)) }.shuffled()
             }
             selected.append(pool.removeFirst())
         }

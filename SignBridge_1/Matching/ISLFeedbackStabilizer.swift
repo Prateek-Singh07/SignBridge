@@ -10,6 +10,7 @@ struct ISLPracticeEvaluation {
     let target: ISLPracticeConfirmation
     private let sensitivity: ISLRecognitionSensitivity
     private var stabilizer: ISLFeedbackStabilizer
+    private var cheekApproach = ISLCheekApproach()
 
     init(
         character: PracticeCharacter, attemptID: UUID,
@@ -21,21 +22,45 @@ struct ISLPracticeEvaluation {
     }
 
     mutating func evaluate(
-        pose: MultiHandPose, frameSize: CGSize, at time: TimeInterval, canReadLandmarks: Bool = true
-    ) -> (feedback: ISLPracticeFeedback, confirmation: ISLPracticeConfirmation?) {
-        let assessment = canReadLandmarks || !ISLHandPoseMatcher.supports(target.character)
-            ? ISLHandPoseMatcher.assess(target.character, pose: pose, frameSize: frameSize, sensitivity: sensitivity)
+        pose: MultiHandPose, frameSize: CGSize, at time: TimeInterval, canReadLandmarks: Bool = true,
+        face: ISLFaceGeometry? = nil
+    ) -> ISLPracticeFrame {
+        var score: CGFloat?
+        var assessment = canReadLandmarks || !ISLHandPoseMatcher.supports(target.character)
+            ? ISLHandPoseMatcher.assess(target.character, pose: pose, frameSize: frameSize, sensitivity: sensitivity) { score = $0 }
             : .uncertain("Keep your hands in clear view of the camera.")
+        if target.character.alphabetLetter == .i {
+            if !canReadLandmarks { cheekApproach = ISLCheekApproach() }
+            assessment = canReadLandmarks
+                ? cheekApproach.assess(pose: pose, size: frameSize, face: face, at: time)
+                : .uncertain("Keep the pointing hand and your face visible.")
+        }
         let wasCorrect = stabilizer.feedback == .correct
         let feedback = stabilizer.update(assessment, pose: pose, frameSize: frameSize, at: time)
-        return (feedback, feedback == .correct && !wasCorrect ? target : nil)
+        return ISLPracticeFrame(
+            feedback: feedback,
+            confirmation: feedback == .correct && !wasCorrect ? target : nil,
+            assessment: stabilizer.lastAssessment,
+            score: score,
+            acceptedFrames: stabilizer.acceptedFrames
+        )
     }
+}
+
+struct ISLPracticeFrame {
+    let feedback: ISLPracticeFeedback
+    let confirmation: ISLPracticeConfirmation?
+    let assessment: ISLHandPoseMatcher.Assessment
+    let score: CGFloat?
+    let acceptedFrames: Int
 }
 
 /// Confirms a match only after multiple steady observations.
 struct ISLFeedbackStabilizer {
+    static let requiredFrames = 8
     private let sensitivity: ISLRecognitionSensitivity
     private(set) var feedback: ISLPracticeFeedback = .noHand
+    private(set) var lastAssessment: ISLHandPoseMatcher.Assessment = .noHand
     private var candidate: ISLHandPoseMatcher.Assessment?
     private var frames = 0
     private var startedAt: TimeInterval = 0
@@ -47,6 +72,7 @@ struct ISLFeedbackStabilizer {
     private var lastHintAt: TimeInterval?
     private var bridgedFrames = 0
     private var justBridged = false
+    var acceptedFrames: Int { candidate == .matching ? min(frames, Self.requiredFrames) : 0 }
 
     init(sensitivity: ISLRecognitionSensitivity = .practiceDefault) {
         self.sensitivity = sensitivity
@@ -63,6 +89,7 @@ struct ISLFeedbackStabilizer {
             observed == .matching && (currentAnchors.isEmpty || currentAnchors.count != pose.handCount)
             ? .uncertain("Keep the index fingertips and knuckles visible while holding the sign.")
             : observed
+        lastAssessment = assessment
         let lostAnchor = assessment == .matching && candidate == .matching && (
             anchors.count != currentAnchors.count ||
             zip(anchors, currentAnchors).contains { $0.hasMoved(from: $1) }
@@ -126,7 +153,7 @@ struct ISLFeedbackStabilizer {
         case .matching:
             recentGuidance.removeAll()
             lastHintAt = nil
-            if frames >= 8, time - startedAt >= 0.32 {
+            if frames >= Self.requiredFrames, time - startedAt >= 0.32 {
                 feedback = .correct
             } else if lostAnchor || feedback == .correct || feedback == .holdSteady || frames >= 2 {
                 feedback = .holdSteady
@@ -168,16 +195,18 @@ struct ISLFeedbackStabilizer {
 
     private struct Anchor {
         enum Origin { case wrist, indexBase, indexJoint }
+        enum TrackedPoint { case tip, distal }
 
         let id: Int
         let origin: Origin
+        let trackedPoint: TrackedPoint
         let base: CGPoint
         let index: CGPoint
         let scale: CGFloat
 
         func hasMoved(from other: Anchor) -> Bool {
             let limit = scale * 0.24
-            return id != other.id || origin != other.origin
+            return id != other.id || origin != other.origin || trackedPoint != other.trackedPoint
                 || hypot(base.x - other.base.x, base.y - other.base.y) > limit
                 || hypot(index.x - other.index.x, index.y - other.index.y) > limit
         }
@@ -189,22 +218,27 @@ struct ISLFeedbackStabilizer {
                           joint.point.x.isFinite, joint.point.y.isFinite else { return nil }
                     return CGPoint(x: joint.point.x * frameSize.width, y: joint.point.y * frameSize.height)
                 }
-                guard let index = point("index_tip") else { return nil }
+                let oldAnchor = previous.first { $0.id == hand.id }
+                let tip = point("index_tip")
+                let distal = point("index_dip")
+                let trackDistal = distal != nil && (tip == nil || oldAnchor?.trackedPoint == .distal)
+                guard let index = trackDistal ? distal : tip else { return nil }
+                let trackedPoint: TrackedPoint = trackDistal ? .distal : .tip
                 let minimumScale = 0.025 * min(frameSize.width, frameSize.height)
                 func anchor(_ origin: Origin, base: CGPoint?, end: CGPoint?, scaleFactor: CGFloat = 1) -> Anchor? {
                     guard let base, let end else { return nil }
                     let scale = scaleFactor * base.distance(to: end)
                     guard scale >= minimumScale else { return nil }
-                    return Anchor(id: hand.id, origin: origin, base: base, index: index, scale: scale)
+                    return Anchor(id: hand.id, origin: origin, trackedPoint: trackedPoint,
+                                  base: base, index: index, scale: scale)
                 }
                 // The matcher may have enough visible finger geometry even when the palm is occluded.
                 let available = [
                     anchor(.wrist, base: point("wrist"), end: point("middle_mcp")),
                     anchor(.indexBase, base: point("index_mcp"), end: index),
-                    anchor(.indexJoint, base: point("index_pip"), end: index, scaleFactor: 2)
+                    anchor(.indexJoint, base: point("index_pip"), end: index, scaleFactor: trackDistal ? 3 : 2)
                 ].compactMap { $0 }
-                let origin = previous.first { $0.id == hand.id }?.origin
-                return available.first { $0.origin == origin } ?? available.first
+                return available.first { $0.origin == oldAnchor?.origin } ?? available.first
             }
         }
     }

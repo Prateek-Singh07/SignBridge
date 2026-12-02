@@ -12,10 +12,16 @@ enum ISLProcessorChecks {
         let extras: [PracticeCharacter] = [
             .lowercase(.l), .lowercase(.a), .lowercase(.p), .uppercase(.b), .uppercase(.d), .uppercase(.z), .lowercase(.z)
         ]
-        precondition((3...(3 + extras.count)).contains(CommandLine.arguments.count),
+        var arguments = Array(CommandLine.arguments.dropFirst()).filter { $0 != "--recognition-debug" }
+        if let flag = arguments.firstIndex(of: "--sw-model") { arguments.removeSubrange(flag...min(flag + 1, arguments.count - 1)) }
+        let overlapInputs = arguments.first(where: { $0.hasPrefix("--overlap=") })?.dropFirst("--overlap=".count).split(separator: ",").map(String.init)
+        arguments.removeAll { $0.hasPrefix("--overlap=") }
+        let inputs = Array(arguments.prefix { $0 != "--practice" })
+        let repairs = Array(arguments.dropFirst(min(inputs.count + 1, arguments.count)))
+        precondition((2...(2 + extras.count)).contains(inputs.count),
                      "Pass V and thumbs-up photos, optionally followed by L, A, P, B, D, Z, and z photos.")
-        let correct = loadImage(CommandLine.arguments[1])
-        let incorrect = loadImage(CommandLine.arguments[2])
+        let correct = loadImage(inputs[0])
+        let incorrect = loadImage(inputs[1])
         let output = AVCaptureVideoDataOutput()
         let connection = AVCaptureConnection(inputPorts: [], output: output)
         let processor = HandPoseProcessor()
@@ -49,6 +55,9 @@ enum ISLProcessorChecks {
             attempt = UUID()
             processor.setRecognitionTarget(.practice(character, attemptID: attempt))
             precondition(processor.practiceFeedback == .noHand, "Changing targets must clear stale feedback.")
+            #if DEBUG
+            precondition(processor.practiceDiagnostic == nil, "Changing targets must clear stale diagnostics.")
+            #endif
         }
 
         func feed(_ image: CVPixelBuffer, frame: Int) async {
@@ -93,14 +102,15 @@ enum ISLProcessorChecks {
         }
         precondition(processor.practiceFeedback == .incorrect("Bring both hands into view for this sign."))
         select(.lowercase(.i))
-        await feed(correct, frame: 30)
-        precondition(processor.practiceFeedback == .unsupported)
+        for frame in 30..<34 { await feed(correct, frame: frame) }
+        precondition(processor.practiceFeedback != .correct && processor.practiceFeedback != .unsupported,
+                     "I must evaluate its own face and pointing geometry, without confirming a V photograph.")
         precondition(confirmations.count == 1 && progress.total == 1)
 
-        let extraTargets = extras.prefix(CommandLine.arguments.count - 3)
+        let extraTargets = extras.prefix(inputs.count - 2)
         if !extraTargets.isEmpty {
             for (offset, character) in extraTargets.enumerated() {
-                let photo = loadImage(CommandLine.arguments[offset + 3])
+                let photo = loadImage(inputs[offset + 2])
                 select(character)
                 for frame in 0..<10 {
                     await feed(photo, frame: 40 + 10 * offset + frame)
@@ -110,6 +120,64 @@ enum ISLProcessorChecks {
             }
             precondition(confirmations.count == extraTargets.count + 1 && progress.total == extraTargets.count + 1)
             precondition(PracticeProgressStore(defaults: defaults).total == progress.total)
+        }
+        for (offset, repair) in repairs.enumerated() {
+            let pair = repair.split(separator: "=", maxSplits: 1)
+            let all = PracticeCategory.allCases.flatMap(\.characters)
+            guard pair.count == 2, let character = all.first(where: { $0.practiceProgressKey == pair[0] }) else {
+                preconditionFailure("Pass practice photos as <progress-key>=<photo-path>.")
+            }
+            let photo = loadImage(String(pair[1]))
+            let start = 200 + 13 * offset
+            select(character)
+            let earlierConfirmations = confirmations.count
+            for frame in start..<(start + 3) { await feed(incorrect, frame: frame) }
+            precondition(confirmations.count == earlierConfirmations)
+            for frame in (start + 3)..<(start + 13) { await feed(photo, frame: frame) }
+            if processor.practiceFeedback != .correct {
+                for hand in processor.detectedHands {
+                    let joints = hand.landmarks.sorted { $0.key < $1.key }
+                    print("Hand \(hand.id):", joints.map { "\($0.key)=\($0.value.confidence)" }.joined(separator: " "))
+                }
+            }
+            precondition(processor.practiceFeedback == .correct,
+                         "Expected \(character.practiceProgressKey), got \(processor.practiceFeedback).")
+            precondition(confirmations.count == earlierConfirmations + 1)
+            precondition(PracticeProgressStore(defaults: defaults).record(for: character)?.count == 1)
+            #if DEBUG
+            if HandPoseProcessor.showsPracticeDiagnostic {
+                let diagnostic = processor.practiceDiagnostic
+                precondition(diagnostic?.character == character && diagnostic?.attemptID == attempt
+                             && diagnostic?.result.acceptedFrames == ISLFeedbackStabilizer.requiredFrames
+                             && diagnostic?.result.assessment == .matching && diagnostic?.result.feedback == .correct
+                             && diagnostic?.frameNumber == 13, "Diagnostic must reflect the selected camera delegate target.")
+            }
+            #endif
+        }
+        if let overlapInputs {
+            precondition(overlapInputs.count == 2, "Pass --overlap=<S photograph>,<W photograph>")
+            let earlierTotal = progress.total
+            for (i, character) in [PracticeCharacter.uppercase(.s), .lowercase(.s), .uppercase(.w), .lowercase(.w)].enumerated() {
+                select(character)
+                let photo = loadImage(overlapInputs[i / 2])
+                for frame in 0..<12 { await feed(photo, frame: 900 + i * 40 + frame) }
+                precondition(processor.practiceFeedback == .unsupported && progress.total == earlierTotal,
+                             "Unvalidated overlap evidence must not enable practice success.")
+                #if DEBUG
+                let diagnostic = processor.practiceDiagnostic
+                precondition(diagnostic?.character == character && diagnostic?.result.confirmation == nil)
+                precondition(diagnostic?.overlapEvidence?.contains("Hook/interlacing unverified; no completion.") == true)
+                if CommandLine.arguments.contains("--sw-model") {
+                    precondition(diagnostic?.overlapEvidence?.contains("experimental image model") == true)
+                    precondition(diagnostic?.overlapEvidence?.contains("(uncalibrated)") == true,
+                                 "The image model must actually run through Vision, rather than report hand presence.")
+                }
+                print(character.practiceProgressKey, diagnostic?.overlapEvidence ?? "missing evidence")
+                #endif
+                for frame in 12..<18 { await feed(incorrect, frame: 900 + i * 40 + frame) }
+                precondition(progress.total == earlierTotal && processor.practiceFeedback == .unsupported)
+            }
+            precondition(PracticeProgressStore(defaults: defaults).total == earlierTotal)
         }
         print("Passed AVFoundation frame ingestion, Vision landmarks, main-thread feedback and confirmation, target changes, and isolated practice progress.")
     }

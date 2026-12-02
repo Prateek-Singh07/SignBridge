@@ -73,19 +73,56 @@ enum ISLHandPoseMatcher {
     }
 
     static func supports(_ character: PracticeCharacter) -> Bool {
-        if let letter = character.alphabetLetter, ISLAlphabetPoseMatcher.Shape(letter) != nil { return true }
-        return Rule(character) != nil
+        matcher(for: character, sensitivity: .practiceDefault) != nil
     }
+
+    private enum Matcher {
+        case contextual(ISLLetter)
+        case alphabet(ISLAlphabetPoseMatcher.Shape)
+        case hand(Rule)
+        case numeral(ISLNumber)
+    }
+
+    private static func matcher(for character: PracticeCharacter, sensitivity: ISLRecognitionSensitivity) -> Matcher? {
+        if let letter = character.alphabetLetter, ISLContextPoseMatcher.supports(letter) { return .contextual(letter) }
+        if let letter = character.alphabetLetter, let shape = ISLAlphabetPoseMatcher.Shape(letter),
+           letter != .l || sensitivity == .balanced {
+            return .alphabet(shape)
+        }
+        if let rule = Rule(character) { return .hand(rule) }
+        guard case .number(let number) = character else { return nil }
+        switch number {
+        case .three, .four, .six, .seven, .eight, .nine: return .numeral(number)
+        case .one, .two, .five: return nil
+        }
+    }
+
+    #if DEBUG
+    static func matcherName(for character: PracticeCharacter) -> String {
+        switch matcher(for: character, sensitivity: .practiceDefault) {
+        case .contextual(let letter): "Context geometry / \(letter.rawValue)"
+        case .alphabet(let shape): "Alphabet / \(shape.rawValue)"
+        case .hand(let rule): "Hand geometry / \(rule)"
+        case .numeral(let number): "Numeral geometry / \(number.rawValue)"
+        case nil: "Pending"
+        }
+    }
+    #endif
 
     static func assess(
         _ target: PracticeCharacter, pose: MultiHandPose, frameSize: CGSize,
-        sensitivity: ISLRecognitionSensitivity = .practiceDefault
+        sensitivity: ISLRecognitionSensitivity = .practiceDefault, reportScore: ((CGFloat) -> Void)? = nil
     ) -> Assessment {
-        if let letter = target.alphabetLetter, let shape = ISLAlphabetPoseMatcher.Shape(letter),
-           letter != .l || sensitivity == .balanced {
+        let rule: Rule
+        switch matcher(for: target, sensitivity: sensitivity) {
+        case .contextual(let letter): return ISLContextPoseMatcher.assess(letter, pose: pose, size: frameSize)
+        case .alphabet(let shape):
             return ISLAlphabetPoseMatcher.assess(shape, pose: pose, frameSize: frameSize)
+        case .hand(let handRule): rule = handRule
+        case .numeral(let number):
+            return assessNumeral(number, pose: pose, frameSize: frameSize, sensitivity: sensitivity, reportScore: reportScore)
+        case nil: return .unsupported
         }
-        guard let rule = Rule(target) else { return .unsupported }
         guard !pose.isEmpty else { return .noHand }
         guard pose.handCount == rule.handCount else {
             return .incorrect(rule.handCount == 2
@@ -99,13 +136,108 @@ enum ISLHandPoseMatcher {
         }
 
         switch rule {
-        case .l, .oneRaised, .twoRaised, .openHand: return assessSingle(rule, hand: first, sensitivity: sensitivity)
-        case .t, .x: return assessPair(rule, first, hands[1], sensitivity: sensitivity)
+        case .l, .oneRaised, .twoRaised, .openHand:
+            return assessSingle(rule, hand: first, sensitivity: sensitivity, reportScore: reportScore)
+        case .t, .x:
+            return assessPair(rule, first, hands[1], sensitivity: sensitivity, reportScore: reportScore)
         }
     }
 
+    private static func assessNumeral(
+        _ number: ISLNumber, pose: MultiHandPose, frameSize: CGSize,
+        sensitivity: ISLRecognitionSensitivity, reportScore: ((CGFloat) -> Void)?
+    ) -> Assessment {
+        guard let detected = pose.hands.first else { return .noHand }
+        guard pose.handCount == 1 else { return .incorrect("Show one signing hand and lower the other.") }
+        let visibilityHint = "Keep your wrist, thumb, and all four fingertips visible."
+        guard let hand = HandGeometry(detected, frameSize: frameSize, allowPartialJoints: true),
+              let index = hand.index, let thumbTip = hand.thumbTip else {
+            return .uncertain(visibilityHint)
+        }
+        let fingers = hand.fingers.compactMap { $0 }
+        guard fingers.count == 4 else {
+            return .uncertain(visibilityHint)
+        }
+        let scale = hand.scale
+        let thumbSide = hand.sidewaysDistance(to: thumbTip) / scale
+        var quality = MatchQuality(sensitivity: sensitivity)
+        let raised: Set<Int>
+        let fingerHint: String
+        switch number {
+        case .three:
+            raised = [0, 1, 2]
+            fingerHint = "Raise your index, middle, and ring fingers. Fold your little finger."
+        case .four:
+            raised = [0, 1, 2, 3]
+            fingerHint = "Raise all four fingers, including your little finger."
+        case .six:
+            raised = [3]
+            fingerHint = "Raise only your little finger and curl the other three."
+        case .seven:
+            raised = []
+            fingerHint = "Curl the middle, ring, and little fingers and leave the index free."
+        case .eight:
+            raised = [0, 1]
+            fingerHint = "Raise your index and middle fingers and curl the other two."
+        case .nine:
+            raised = []
+            fingerHint = "Curl the fingers inward, with the index bending around the others."
+        case .one, .two, .five:
+            return .unsupported  // These numerals use the existing hand rules.
+        }
+
+        for (offset, finger) in fingers.enumerated() {
+            if raised.contains(offset) {
+                quality.require(finger.reachRatio, minimum: 0.87, margin: 0.10, hint: fingerHint)
+                quality.require(hand.forwardExtension(of: finger) / scale, minimum: offset >= 2 ? 0.43 : 0.48,
+                                margin: 0.12, hint: fingerHint)
+            } else if offset != 0 || number != .seven {
+                quality.require(-finger.reachRatio, minimum: -0.77, margin: 0.10, hint: fingerHint)
+                quality.require(-hand.forwardExtension(of: finger) / scale, minimum: -0.29,
+                                margin: 0.12, hint: fingerHint)
+            }
+        }
+
+        switch number {
+        case .three, .four, .six:
+            quality.require(hand.palmAxis.dy, minimum: 0.68, margin: 0.16, hint: "Hold the palm upright.")
+            quality.require(-thumbSide, minimum: -0.52, margin: 0.13,
+                            hint: "Fold the thumb across the palm instead of extending it sideways.")
+            if number == .four {
+                let offset = CGVector(dx: index.base.x - thumbTip.x, dy: index.base.y - thumbTip.y)
+                quality.require(hand.palmAxis.dot(offset) / scale, minimum: 0.03, margin: 0.12,
+                                hint: "Fold the thumb below the knuckles across your palm.")
+            }
+        case .seven:
+            guard let first = index.proximalDirection, let last = index.distalDirection else {
+                return .uncertain("Keep the base and the bent tip of your index finger visible.")
+            }
+            let hint = "Lift the base of the index upward and bend its tip over like a hook."
+            quality.require(first.dy, minimum: 0.65, margin: 0.14, hint: hint)
+            quality.require(abs(last.dx), minimum: 0.76, margin: 0.14, hint: hint)
+            quality.require(-first.dot(last), minimum: -0.64, margin: 0.16, hint: hint)
+            quality.require(hand.forwardExtension(of: index) / scale, minimum: 0.44, margin: 0.13, hint: hint)
+            quality.require(-thumbTip.distance(to: fingers[1].tip) / scale, minimum: -0.96, margin: 0.15,
+                            hint: "Rest your thumb against your curled fingers.")
+        case .eight:
+            quality.require(hand.palmAxis.dy, minimum: 0.68, margin: 0.16, hint: "Hold the palm upright.")
+            quality.require(thumbSide, minimum: 0.64, margin: 0.13, hint: "Extend the thumb sideways and leave it open.")
+            let hint = "Separate your index and middle fingers."
+            quality.require(index.tip.distance(to: fingers[1].tip) / scale, minimum: 0.28, margin: 0.09, hint: hint)
+            quality.require(-index.direction.dot(fingers[1].direction), minimum: -0.98, margin: 0.02, hint: hint)
+        case .nine:
+            let sideways = "Turn the hand sideways so the curled fingers point across the screen."
+            quality.require(abs(hand.palmAxis.dx), minimum: 0.80, margin: 0.12, hint: sideways)
+            let thumbDown = "Angle the thumb down and keep it separate from the curled fingers."
+            quality.require((hand.palmCenter.y - thumbTip.y) / scale, minimum: 0.61, margin: 0.18, hint: thumbDown)
+            quality.require(thumbSide, minimum: 0.78, margin: 0.15, hint: thumbDown)
+        case .one, .two, .five: break
+        }
+        return quality.result(reportScore)
+    }
+
     private static func assessSingle(
-        _ rule: Rule, hand: HandGeometry, sensitivity: ISLRecognitionSensitivity
+        _ rule: Rule, hand: HandGeometry, sensitivity: ISLRecognitionSensitivity, reportScore: ((CGFloat) -> Void)?
     ) -> Assessment {
         let beginner = sensitivity == .beginnerFriendly
         guard hand.palmWidth >= hand.scale * (beginner ? 0.31 : 0.38) else {
@@ -117,7 +249,7 @@ enum ISLHandPoseMatcher {
             return .uncertain("Keep every finger in view and turn the hand slightly if fingers overlap.")
         }
         // A clearly wrong finger pattern takes priority over thumb corrections.
-        if quality.score < MatchQuality.closeThreshold { return quality.assessment }
+        if quality.score < MatchQuality.closeThreshold { return quality.result(reportScore) }
         guard let thumb = hand.thumb else {
             return .uncertain("Keep your thumb and the base of your thumb visible.")
         }
@@ -170,11 +302,12 @@ enum ISLHandPoseMatcher {
             quality.prefer(tipSpacing, minimum: rule == .twoRaised ? 0.28 : 0.14, margin: 0.08,
                            weight: 1, hint: spread)
         }
-        return quality.assessment
+        return quality.result(reportScore)
     }
 
     private static func assessPair(
-        _ rule: Rule, _ first: HandGeometry, _ second: HandGeometry, sensitivity: ISLRecognitionSensitivity
+        _ rule: Rule, _ first: HandGeometry, _ second: HandGeometry, sensitivity: ISLRecognitionSensitivity,
+        reportScore: ((CGFloat) -> Void)?
     ) -> Assessment {
         let beginner = sensitivity == .beginnerFriendly
         var quality = MatchQuality(sensitivity: sensitivity)
@@ -183,7 +316,7 @@ enum ISLHandPoseMatcher {
         guard firstReadable, secondReadable, let i = first.index, let j = second.index else {
             return .uncertain("Keep both wrists and the fingers of both hands visible.")
         }
-        if quality.score < MatchQuality.closeThreshold { return quality.assessment }
+        if quality.score < MatchQuality.closeThreshold { return quality.result(reportScore) }
 
         let scale = (first.scale + second.scale) / 2
         guard max(first.scale, second.scale) <= 1.8 * min(first.scale, second.scale) else {
@@ -202,7 +335,7 @@ enum ISLHandPoseMatcher {
                             margin: 0.10, hint: orientation)
             quality.prefer(abs(horizontal.direction.dx), minimum: 0.89, margin: 0.10, weight: 2, hint: orientation)
             quality.require(-abs(upright.direction.dot(horizontal.direction)), minimum: -0.46, margin: 0.16, hint: orientation)
-            if quality.score < MatchQuality.closeThreshold { return quality.assessment }
+            if quality.score < MatchQuality.closeThreshold { return quality.result(reportScore) }
 
             let contact = horizontal.project(upright.tip)
             let contactHint = "Bring the upright fingertip to the underside of the horizontal finger."
@@ -218,7 +351,7 @@ enum ISLHandPoseMatcher {
             quality.require(min(i.direction.dy, j.direction.dy), minimum: beginner ? 0.21 : 0.26,
                             margin: 0.09, hint: orientation)
             quality.require(min(abs(i.direction.dx), abs(j.direction.dx)), minimum: 0.36, margin: 0.12, hint: orientation)
-            if quality.score < MatchQuality.closeThreshold { return quality.assessment }
+            if quality.score < MatchQuality.closeThreshold { return quality.result(reportScore) }
 
             let (t, u) = i.intersection(with: j)
             let crossingHint = "Cross the index fingers so both fingertips extend past the crossing."
@@ -229,7 +362,7 @@ enum ISLHandPoseMatcher {
                 return .incorrect("Fold both thumbs in and cross only the index fingers.")
             }
         }
-        return quality.assessment
+        return quality.result(reportScore)
     }
 
     private static func checkFingers(_ rule: Rule, hand: HandGeometry, quality: inout MatchQuality) -> Bool {
@@ -313,7 +446,8 @@ private struct MatchQuality {
         }
     }
 
-    var assessment: ISLHandPoseMatcher.Assessment {
+    func result(_ reportScore: ((CGFloat) -> Void)?) -> ISLHandPoseMatcher.Assessment {
+        reportScore?(score)
         if score >= threshold { return .matching }
         let hint = (required < threshold ? requiredHint : preferredHint) ?? "Adjust your hand to match the reference."
         return score >= Self.closeThreshold ? .close(hint) : .incorrect(hint)
@@ -329,7 +463,7 @@ private struct HandGeometry {
     let fingers: [Finger?]
     let thumb: Finger?
     private let thumbKnuckle: CGPoint?
-    private let thumbTip: CGPoint?
+    let thumbTip: CGPoint?
 
     var index: Finger? { fingers[0] }
 
@@ -388,6 +522,7 @@ private struct HandGeometry {
 private struct Finger {
     let base: CGPoint
     let joint: CGPoint?
+    let distal: CGPoint?
     let tip: CGPoint
     let reach: CGFloat
     let reachRatio: CGFloat
@@ -400,6 +535,7 @@ private struct Finger {
         guard length >= 0.18 * scale, reach > 0 else { return nil }
         self.base = base
         self.joint = joint
+        self.distal = distal
         self.tip = tip
         self.reach = reach
         reachRatio = reach / length
@@ -408,6 +544,15 @@ private struct Finger {
 
     var forwardReach: CGFloat? {
         joint.map { CGVector(dx: tip.x - $0.x, dy: tip.y - $0.y).dot(direction) }
+    }
+
+    var proximalDirection: CGVector? { joint.flatMap { unitVector(from: base, to: $0) } }
+    var distalDirection: CGVector? { distal.flatMap { unitVector(from: $0, to: tip) } }
+
+    private func unitVector(from start: CGPoint, to end: CGPoint) -> CGVector? {
+        let length = start.distance(to: end)
+        guard length > 0 else { return nil }
+        return CGVector(dx: (end.x - start.x) / length, dy: (end.y - start.y) / length)
     }
 
     func project(_ point: CGPoint) -> (fraction: CGFloat, distance: CGFloat, point: CGPoint) {

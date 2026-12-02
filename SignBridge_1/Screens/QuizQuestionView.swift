@@ -159,15 +159,10 @@ struct QuizQuestionView: View {
                     .font(.headline)
                     .foregroundStyle(Theme.primaryText)
 
-                Text("Legacy ASL scoring")
+                Text("Hold your sign, then capture your answer")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
 
-                if letter == .j || letter == .z {
-                    Label("Trace the motion in the air", systemImage: "waveform.path")
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -557,7 +552,7 @@ struct QuizQuestionView: View {
     private func startActiveQuestion() {
         guard currentIndex < questions.count else { return }
         let letter = questions[currentIndex].targetLetter
-        poseProcessor.setRecognitionTarget(.legacy(letter))
+        poseProcessor.setRecognitionTarget(.practice(.uppercase(letter), attemptID: UUID()))
         evaluationState = .waitingForCapture
 
         if !isCameraActive {
@@ -580,21 +575,11 @@ struct QuizQuestionView: View {
 
         let target = questions[currentIndex].targetLetter
 
-        // Special graceful handling for dynamic letters (J and Z)
-        if target == .j || target == .z {
-            let eval = poseProcessor.evaluateLegacyQuizAnswer(for: target)
-
-            // If the motion was incomplete or in progress, do not penalize as wrong immediately
-            if !eval.isMatched, let hint = eval.hint, isMotionHint(hint) {
-                evaluationState = .motionIncomplete(hint: hint)
-                return
-            }
+        guard ISLHandPoseMatcher.supports(.uppercase(target)) else {
+            evaluationState = .inconclusive(hint: "Recognition is not available for this letter.")
+            return
         }
-
-        // Standard evaluation against target letter
-        let targetMatch = poseProcessor.evaluateLegacyQuizAnswer(for: target)
-
-        if targetMatch.isMatched {
+        if poseProcessor.practiceFeedback == .correct {
             // Confirmed Correct Answer
             questions[currentIndex].isCorrect = true
             questions[currentIndex].isEvaluated = true
@@ -608,19 +593,9 @@ struct QuizQuestionView: View {
                 message: "Target Letter \(target.name) matched!"
             )
         } else {
-            // Check if another known letter was formed instead
-            var recognizedOther: ISLLetter? = nil
-            for candidate in ISLLetter.allCases where candidate != target {
-                let candidateResult = LegacyASLHandPoseMatcher.evaluate(
-                    multiHandPose: poseProcessor.multiHandPose,
-                    for: candidate,
-                    motionTracker: nil
-                )
-                if candidateResult.isMatched {
-                    recognizedOther = candidate
-                    break
-                }
-            }
+            // Preserve retry-without-penalty for unconfirmed answers. A single
+            // alternative handshape is insufficient to name a competing sign.
+            let recognizedOther: ISLLetter? = nil
 
             if let confirmedIncorrect = recognizedOther {
                 // Confirmed Incorrect: Another valid letter was clearly signed
@@ -640,7 +615,13 @@ struct QuizQuestionView: View {
             } else {
                 // Inconclusive Recognition: Neither target nor any other letter matched
                 // Allow user to retry without penalizing them
-                evaluationState = .inconclusive(hint: targetMatch.hint)
+                let hint: String
+                switch poseProcessor.practiceFeedback {
+                case .incorrect(let detail), .cannotVerify(let detail): hint = detail
+                case .holdSteady: hint = "Almost there. Hold your sign until it is confirmed, then capture."
+                default: hint = "Keep your sign visible and hold briefly before capturing."
+                }
+                evaluationState = .inconclusive(hint: hint)
             }
         }
     }

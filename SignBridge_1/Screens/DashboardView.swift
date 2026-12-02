@@ -61,7 +61,7 @@ struct DashboardView: View {
                         } label: {
                             DashboardCard(
                                 title: "Quiz",
-                                detail: "Test recall with legacy ASL scoring.",
+                                detail: "Test your Indian Sign Language knowledge.",
                                 action: "Set up a quiz",
                                 icon: "checkmark.bubble",
                                 isPrimary: false

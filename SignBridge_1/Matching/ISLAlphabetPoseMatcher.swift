@@ -6,7 +6,8 @@ enum ISLAlphabetPoseMatcher {
 
     enum Shape: String {
         case a = "A", b = "B", c = "C", d = "D", e = "E", f = "F"
-        case g = "G", l = "L", o = "O", p = "P", u = "U", z = "Z"
+        case g = "G", j = "J", k = "K", l = "L", m = "M", n = "N", o = "O"
+        case p = "P", q = "Q", r = "R", u = "U", z = "Z"
 
         init?(_ letter: ISLLetter) {
             self.init(rawValue: letter.rawValue)
@@ -29,6 +30,7 @@ enum ISLAlphabetPoseMatcher {
         }
         if shape == .p { return loopWithUprightIndex(pose.hands[0], pose.hands[1], frameSize: frameSize) }
         if shape == .z { return edgeContact(pose.hands[0], pose.hands[1], frameSize: frameSize) }
+        if shape == .m || shape == .n { return straightFingersOnPalm(shape, pose: pose, frameSize: frameSize) }
         let primary = assessWithPalms(shape, pose: pose, frameSize: frameSize)
         guard primary != .matching, shape == .b || shape == .d else { return primary }
         let fallback = assessVisibleContacts(shape, pose.hands[0], pose.hands[1], frameSize: frameSize)
@@ -38,7 +40,7 @@ enum ISLAlphabetPoseMatcher {
     }
 
     private static func assessWithPalms(_ shape: Shape, pose: MultiHandPose, frameSize: CGSize) -> Assessment {
-        let hands = pose.hands.compactMap { Hand($0, frameSize: frameSize) }
+        let hands = pose.hands.compactMap { Hand($0, frameSize: frameSize, wristConfidence: shape == .k ? 0.45 : 0.50) }
         guard hands.count == shape.handCount else {
             return .uncertain("Keep your wrists and palms in view and move closer if needed.")
         }
@@ -46,6 +48,7 @@ enum ISLAlphabetPoseMatcher {
         switch shape {
         case .c, .o: return curvedHand(hand, closed: shape == .o)
         case .l, .u: return indexAndThumb(hand, raisedThumb: shape == .u)
+        case .q: return bentIndexIntoLoop(hand, hands[1], scale: (hand.scale + hands[1].scale) / 2)
         default: return pair(shape, hand, hands[1])
         }
     }
@@ -341,8 +344,173 @@ enum ISLAlphabetPoseMatcher {
                   (-0.48...0.62).contains(vertical) else {
                 return .incorrect("Keep the curved side open and bring its thumb down to the upright finger.")
             }
+        case .j:
+            return crossedIndexOnL(first, second)
+        case .k:
+            return indexAgainstBentIndex(first, second, scale: scale)
+        case .r:
+            return hookedIndexOnPalm(first, second)
         default:
             return .unsupported
+        }
+        return .matching
+    }
+
+    private static func bentIndexIntoLoop(_ first: Hand, _ second: Hand, scale: CGFloat) -> Assessment {
+        guard min(first.scale, second.scale) >= 0.48 * max(first.scale, second.scale) else {
+            return .uncertain("Keep both hands at a similar distance from the camera.")
+        }
+        guard let af = first.innerFingers, let bf = second.innerFingers else {
+            return .uncertain("Keep the curved fingers, both index fingertips, and the thumb contact visible.")
+        }
+        let firstOpens = af.allSatisfy { $0.advance(on: first) >= 0.34 }
+        let secondOpens = bf.allSatisfy { $0.advance(on: second) >= 0.34 }
+        guard firstOpens != secondOpens else {
+            return .incorrect("Keep the three fingers of the curved hand raised and curl them on the other hand.")
+        }
+        let (loopHand, pointerHand, pointerFolds) = firstOpens ? (first, second, bf) : (second, first, af)
+        guard let loopIndex = loopHand.index, let loopThumb = loopHand.thumb,
+              let pointer = pointerHand.index ?? pointerHand.indexWithOccludedTip else {
+            return .uncertain("Keep both index fingers and the curved hand's thumb visible at the contact point.")
+        }
+        guard makesLoop(loopIndex, loopThumb, on: loopHand) else {
+            return .incorrect("Curve the upper hand around until its index fingertip meets the thumb.")
+        }
+        guard pointer.bend <= 0.48,
+              pointerFolds.allSatisfy({ $0.isFolded(on: pointerHand, allowProjectedBend: true) }) else {
+            return .incorrect("Bend the other index finger and curl its remaining fingers.")
+        }
+        guard loopIndex.tip.distance(to: pointer.tip) <= 0.36 * scale,
+              loopIndex.direction.dot(pointer.direction) <= -0.50 else {
+            return .incorrect("Bring the bent index fingertip to the lower edge of the curved hand.")
+        }
+        return .matching
+    }
+
+    private static func indexAgainstBentIndex(_ first: Hand, _ second: Hand, scale: CGFloat) -> Assessment {
+        guard let a = first.index, let b = second.index else {
+            return .uncertain("Keep both index fingers visible, including the bend in the upper finger.")
+        }
+        let (upright, straight, upper, bent) = a.direction.dy > b.direction.dy
+            ? (first, a, second, b) : (second, b, first, a)
+        guard let uprightFolds = upright.innerFingers, let upperFolds = upper.innerFingers,
+              let upperThumbTip = upper.point("thumb_tip") else {
+            return .uncertain("Show both sets of curled fingers and the upper hand’s thumb.")
+        }
+        guard straight.pointsStraight, straight.direction.dy >= 0.73,
+              uprightFolds.allSatisfy({ $0.isFolded(on: upright, allowProjectedBend: true) }) else {
+            return .incorrect("Point the lower index vertically and curl its other fingers.")
+        }
+        guard bent.direction.dy <= -0.64, bent.bend <= 0.87,
+              upperFolds.allSatisfy({ $0.isFolded(on: upper, allowProjectedBend: true) }) else {
+            return .incorrect("Angle the upper index down, bending it while curling the other fingers.")
+        }
+        let joint = straight.base.vector(to: bent.joint).divided(by: straight.length)
+        guard (0.35...0.86).contains(joint.dot(straight.direction)),
+              abs(joint.cross(straight.direction)) <= 0.39,
+              bent.joint.y - bent.tip.y >= 0.16 * scale,
+              bent.tip.distance(to: upperThumbTip) <= 0.74 * upper.scale else {
+            return .incorrect("Bring the bend of the upper index to the side of the upright index, with the upper thumb tucked below.")
+        }
+        return .matching
+    }
+
+    private static func isOpenPalm(_ hand: Hand) -> Bool {
+        guard let index = hand.index, let fingers = hand.innerFingers else { return false }
+        return hand.axis.dy >= 0.52 && index.pointsStraight && index.advance(on: hand) >= 0.46
+            && (hand.palmWidth ?? 0) >= 0.37
+            && fingers.allSatisfy { $0.advance(on: hand) >= 0.40 }
+    }
+
+    private static func onPalm(_ point: CGPoint, _ palm: Hand) -> Bool {
+        let offset = palm.knuckle.vector(to: point).divided(by: palm.scale)
+        return (-1.04...0.47).contains(offset.dot(palm.axis)) && abs(offset.cross(palm.axis)) <= 0.43
+    }
+
+    private static func hookedIndexOnPalm(_ first: Hand, _ second: Hand) -> Assessment {
+        let firstOpen = isOpenPalm(first)
+        guard firstOpen != isOpenPalm(second) else {
+            return .incorrect("Show one upright open palm, with its fingertips visible above the other hand.")
+        }
+        let (palm, signing) = firstOpen ? (first, second) : (second, first)
+        guard let index = signing.index, let fingers = signing.innerFingers else {
+            return .uncertain("Show the fingers touching the palm and the fingers curled out of the way.")
+        }
+        guard index.bend <= 0.35 && index.firstLength >= 0.27 * signing.scale,
+              fingers.allSatisfy({ $0.isFolded(on: signing, allowProjectedBend: true) }) else {
+            return .incorrect("Make a hook with your index finger and curl the other three.")
+        }
+        guard onPalm(index.tip, palm), onPalm(index.joint, palm) else {
+            return .incorrect("Place the hooked index against the center of the open palm.")
+        }
+        return .matching
+    }
+
+    private static func straightFingersOnPalm(_ shape: Shape, pose: MultiHandPose, frameSize: CGSize) -> Assessment {
+        let palms = pose.hands.enumerated().compactMap { offset, hand -> (Int, Hand)? in
+            guard let geometry = Hand(hand, frameSize: frameSize), isOpenPalm(geometry) else { return nil }
+            return (offset, geometry)
+        }
+        guard palms.count == 1, let (palmIndex, palm) = palms.first else {
+            return .uncertain("Show one upright open palm with its fingers visible, and curl the unused fingers on the other hand.")
+        }
+        // The signing wrist often disappears behind the receiving palm. Contact is
+        // measured in the receiving palm's coordinate system using visible fingers.
+        let signing = pose.hands[1 - palmIndex].landmarks
+        let required = shape == .m ? 3 : 2
+        let hint = shape == .m
+            ? "Lay the straight index, middle, and ring fingers across the palm. Curl the little finger."
+            : "Lay only the straight index and middle fingers across the palm. Curl the ring and little fingers."
+        for (index, name) in ["index", "middle", "ring", "little"].enumerated() {
+            let extended = index < required
+            func point(_ joint: String, minimum: Float = 0.50) -> CGPoint? {
+                Hand.point(name + "_" + joint, in: signing, frameSize: frameSize, minimum: minimum)
+            }
+            guard let base = point("mcp"), let near = point("pip"), let far = point("dip"),
+                  let tip = point("tip", minimum: extended ? 0.49 : 0.42) else {
+                return .uncertain("Keep the fingertips in view so the camera can tell which fingers touch the palm.")
+            }
+            let finger = Fold(base: base, tip: tip, near: near, far: far)
+            let reach = base.distance(to: tip) / palm.scale
+            if extended {
+                guard reach >= 0.48, finger.isStraight, onPalm(tip, palm) else { return .incorrect(hint) }
+            } else {
+                guard reach <= 0.48, !finger.isStraight, !onPalm(tip, palm) else { return .incorrect(hint) }
+            }
+        }
+        return .matching
+    }
+
+    private static func crossedIndexOnL(_ first: Hand, _ second: Hand) -> Assessment {
+        guard let a = first.index, let b = second.index,
+              let af = first.innerFingers, let bf = second.innerFingers else {
+            return .uncertain("Keep both index fingers, thumbs, and curled fingers visible.")
+        }
+        let firstThumb = first.thumb.map { abs(first.axis.cross(first.wrist.vector(to: $0.tip))) / first.scale } ?? 0
+        let secondThumb = second.thumb.map { abs(second.axis.cross(second.wrist.vector(to: $0.tip))) / second.scale } ?? 0
+        let (lHand, lIndex, lFolds, lThumb, pointer, pIndex, pFolds): (Hand, Index, [Fold], Segment?, Hand, Index, [Fold]) = firstThumb > secondThumb
+            ? (first, a, af, first.thumb, second, b, bf) : (second, b, bf, second.thumb, first, a, af)
+        guard let lThumb else { return .uncertain("Keep the thumb of the L hand visible.") }
+        guard lIndex.pointsStraight, pIndex.pointsStraight,
+              lFolds.allSatisfy({ $0.isFolded(on: lHand, allowProjectedBend: true) }),
+              pFolds.allSatisfy({ $0.isFolded(on: pointer, allowProjectedBend: true) }) else {
+            return .incorrect("Straighten both index fingers and curl the other three fingers on each hand.")
+        }
+        let thumbSide = abs(lHand.axis.cross(lHand.wrist.vector(to: lThumb.tip))) / lHand.scale
+        guard thumbSide >= 0.58 else { return .incorrect("Extend one thumb sideways to form an L.") }
+        guard lIndex.tip.distance(to: lThumb.tip) >= 0.88 * lHand.scale else {
+            return .incorrect("Open the thumb and index finger into a clear L shape.")
+        }
+        if let pointerThumb = pointer.thumb,
+           abs(pointer.axis.cross(pointer.wrist.vector(to: pointerThumb.tip))) >= 0.64 * pointer.scale {
+            return .incorrect("Keep the pointing hand’s thumb tucked in. Extend only the thumb that forms the L.")
+        }
+        let determinant = lIndex.direction.cross(pIndex.direction)
+        let offset = lIndex.base.vector(to: pIndex.base)
+        guard abs(determinant) >= 0.45, lIndex.direction.dot(pIndex.direction) <= -0.12,
+              (0.50...1.00).contains(offset.cross(pIndex.direction) / determinant / lIndex.length),
+              (0.56...1.08).contains(offset.cross(lIndex.direction) / determinant / pIndex.length) else {
+            return .incorrect("Bring the other index across the end of the L's index finger.")
         }
         return .matching
     }
@@ -360,9 +528,9 @@ enum ISLAlphabetPoseMatcher {
         let axis: CGVector
         let scale: CGFloat
 
-        init?(_ hand: DetectedHand, frameSize: CGSize) {
+        init?(_ hand: DetectedHand, frameSize: CGSize, wristConfidence: Float = 0.50) {
             guard frameSize.width > 0, frameSize.height > 0,
-                  let wrist = Self.point("wrist", in: hand.landmarks, frameSize: frameSize),
+                  let wrist = Self.point("wrist", in: hand.landmarks, frameSize: frameSize, minimum: wristConfidence),
                   let base = Self.point("middle_mcp", in: hand.landmarks, frameSize: frameSize) else { return nil }
             let scale = wrist.distance(to: base)
             guard scale >= min(frameSize.width, frameSize.height) * 0.035 else { return nil }
@@ -378,14 +546,27 @@ enum ISLAlphabetPoseMatcher {
             Self.point(key, in: landmarks, frameSize: frameSize)
         }
 
-        static func point(_ key: String, in landmarks: [String: HandLandmark], frameSize: CGSize) -> CGPoint? {
-            guard let landmark = landmarks[key], landmark.confidence >= 0.50,
+        static func point(_ key: String, in landmarks: [String: HandLandmark], frameSize: CGSize,
+                          minimum: Float = 0.50) -> CGPoint? {
+            guard let landmark = landmarks[key], landmark.confidence >= minimum,
                   landmark.point.x.isFinite, landmark.point.y.isFinite else { return nil }
             return CGPoint(x: landmark.point.x * frameSize.width, y: landmark.point.y * frameSize.height)
         }
 
         var index: Index? {
             guard let base = point("index_mcp"), let bend = point("index_pip"), let tip = point("index_tip") else { return nil }
+            return Index(base: base, joint: bend, tip: tip, scale: scale)
+        }
+
+        // Q's contact tends to obscure the pointer's tip. Accept Vision's lower-confidence
+        // tip only when its separately detected distal joint corroborates the location.
+        var indexWithOccludedTip: Index? {
+            guard let base = point("index_mcp"), let bend = point("index_pip"), let distal = point("index_dip"),
+                  let landmark = landmarks["index_tip"], landmark.confidence >= 0.35,
+                  landmark.point.x.isFinite, landmark.point.y.isFinite else { return nil }
+            let tip = CGPoint(x: landmark.point.x * frameSize.width, y: landmark.point.y * frameSize.height)
+            guard distal.distance(to: tip) <= 0.24 * scale,
+                  bend.distance(to: distal) >= 0.10 * scale else { return nil }
             return Index(base: base, joint: bend, tip: tip, scale: scale)
         }
 
@@ -454,6 +635,11 @@ enum ISLAlphabetPoseMatcher {
         let tip: CGPoint
         let near: CGPoint?
         let far: CGPoint?
+
+        var isStraight: Bool {
+            guard let near, let far else { return false }
+            return base.distance(to: tip) >= 0.84 * (base.distance(to: near) + near.distance(to: far) + far.distance(to: tip))
+        }
 
         func advance(on hand: Hand) -> CGFloat { hand.axis.dot(base.vector(to: tip)) / hand.scale }
 

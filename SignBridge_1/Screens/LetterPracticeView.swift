@@ -31,6 +31,10 @@ struct LetterPracticeView: View {
 
     // Alphabet Explorer modal
     @State private var showCharacterExplorer = false
+    #if DEBUG
+    @State private var landmarkCapture: LandmarkCapture?
+    @State private var captureMessage: String?
+    #endif
 
     init(letter: ISLLetter, legacyChallenge: Bool = false) {
         self.init(character: .uppercase(letter), legacyChallenge: legacyChallenge)
@@ -79,7 +83,6 @@ struct LetterPracticeView: View {
                                 HStack(alignment: .top, spacing: 18) {
                                     VStack(spacing: 14) {
                                         referenceCard
-                                        coachCard
                                     }
                                     .frame(width: min((geometry.size.width - 58) * 0.43, 422))
 
@@ -94,7 +97,6 @@ struct LetterPracticeView: View {
                                     referenceCard
                                     cameraSection(aspectRatio: 3.0 / 4.0)
                                     liveRecognitionCard
-                                    coachCard
                                 }
                             }
                         }
@@ -161,6 +163,16 @@ struct LetterPracticeView: View {
                 .zIndex(105)
             }
         }
+        #if DEBUG
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if ProcessInfo.processInfo.arguments.contains("--practice-debug-footer"), HandPoseProcessor.showsPracticeDiagnostic, !isLegacyChallenge {
+                recognitionDiagnostic
+            }
+        }
+        .onReceive(poseProcessor.$practiceDiagnostic) { frame in
+            updateLandmarkCapture(frame)
+        }
+        #endif
         .onAppear {
             startPractice(for: currentCharacter)
         }
@@ -188,6 +200,80 @@ struct LetterPracticeView: View {
             }
         }
     }
+
+    #if DEBUG
+    private var recognitionDiagnostic: some View {
+        let frame = poseProcessor.practiceDiagnostic.flatMap {
+            $0.character == currentCharacter && $0.attemptID == attemptID ? $0 : nil
+        }
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("\(currentCharacter.category.rawValue) · \(currentCharacter.practiceProgressKey) · \(frame?.matcher ?? "Waiting for camera frame")")
+            if let frame {
+                Text("Frame \(frame.frameNumber) · Vision hands \(frame.observations) · Readable \(frame.readableHands) · UI received")
+                Text("Matcher \(String(describing: frame.result.assessment)) · Hold \(frame.result.acceptedFrames)/\(ISLFeedbackStabilizer.requiredFrames) · UI \(String(describing: feedback))")
+                if let score = frame.result.score {
+                    Text("Geometry score \(score, format: .number.precision(.fractionLength(2)))")
+                }
+                if let evidence = frame.overlapEvidence { Text(evidence) }
+                HStack {
+                    Button(landmarkCapture == nil ? "Copy next 2 seconds of landmarks" : "Cancel capture") {
+                        if landmarkCapture == nil {
+                            landmarkCapture = LandmarkCapture(characterID: currentCharacter.practiceProgressKey,
+                                                              startedAt: frame.timestamp)
+                            captureMessage = "Capturing normalized hand landmarks…"
+                        } else {
+                            landmarkCapture = nil
+                            captureMessage = "Capture canceled"
+                        }
+                    }
+                    if let captureMessage { Text(captureMessage) }
+                }
+            }
+        }
+        .font(.caption2.monospaced())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(.regularMaterial)
+    }
+
+    private struct LandmarkCapture: Encodable {
+        struct Frame: Encodable {
+            let elapsedSeconds: TimeInterval
+            let size: CGSize
+            let hands: [Int: [String: [Double]]]
+        }
+        let characterID: String
+        let startedAt: TimeInterval
+        var frames: [Frame] = []
+    }
+
+    private func updateLandmarkCapture(_ diagnostic: HandPoseProcessor.PracticeDiagnostic?) {
+        guard var capture = landmarkCapture else { return }
+        guard let diagnostic, diagnostic.character == currentCharacter, diagnostic.attemptID == attemptID,
+              capture.characterID == currentCharacter.practiceProgressKey else {
+            landmarkCapture = nil
+            captureMessage = "Capture canceled"
+            return
+        }
+        let elapsed = diagnostic.timestamp - capture.startedAt
+        capture.frames.append(.init(elapsedSeconds: elapsed, size: diagnostic.frameSize, hands:
+            Dictionary(uniqueKeysWithValues: poseProcessor.detectedHands.map { hand in
+                (hand.id, hand.landmarks.mapValues { [Double($0.point.x), Double($0.point.y), Double($0.confidence)] })
+            })))
+        if elapsed < 2, capture.frames.count < 120 {
+            landmarkCapture = capture
+            return
+        }
+        landmarkCapture = nil
+        guard let data = try? JSONEncoder().encode(capture), let json = String(data: data, encoding: .utf8) else {
+            captureMessage = "Could not encode landmarks"
+            return
+        }
+        UIPasteboard.general.setItems([["public.utf8-plain-text": json]],
+                                      options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
+        captureMessage = "Copied \(capture.frames.count) landmark frames locally"
+    }
+    #endif
 
     // MARK: - Header Bar
 
@@ -327,10 +413,23 @@ struct LetterPracticeView: View {
 
     private var liveRecognitionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Live Recognition")
-                .font(.headline)
-                .foregroundStyle(Theme.primaryText)
-                .accessibilityAddTraits(.isHeader)
+            HStack {
+                Text("Live Recognition")
+                    .font(.headline)
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button {
+                    FeedbackService.shared.playTap()
+                    retryPractice()
+                } label: {
+                    Label("Retry", systemImage: "arrow.counterclockwise")
+                        .font(.subheadline)
+                }
+                .buttonStyle(.borderless)
+                .tint(Theme.terracotta)
+                .accessibilityLabel("Restart recognition for \(currentCharacter.accessibilityName)")
+            }
 
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: liveRecognitionStateIcon)
@@ -354,31 +453,6 @@ struct LetterPracticeView: View {
             }
             .padding(12)
             .background(liveRecognitionStateColor.opacity(0.08), in: .rect(cornerRadius: 13))
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .warmCard()
-    }
-
-    private var coachCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Practice Coach", systemImage: "sparkle")
-                .font(.headline)
-                .foregroundStyle(Theme.primaryText)
-                .accessibilityAddTraits(.isHeader)
-
-            Text(recognitionDetail)
-                .font(.subheadline)
-                .foregroundStyle(Theme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                FeedbackService.shared.playTap()
-                retryPractice()
-            } label: {
-                Label("Retry", systemImage: "arrow.counterclockwise")
-            }
-            .buttonStyle(WarmSecondaryButtonStyle())
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -638,6 +712,12 @@ struct LetterPracticeView: View {
             let count = record.count.formatted()
             return record.count == 1 ? "Saved as your first confirmed practice." : "\(count) confirmed practices saved."
         case .unsupported:
+            if currentCharacter.alphabetLetter == .s {
+                return "Hook the little fingers as pictured. Recognition is pending: the camera cannot yet verify both linked hooks when they overlap."
+            }
+            if currentCharacter.alphabetLetter == .w {
+                return "Interlace the fingers as pictured. Recognition is pending: overlapping open hands alone cannot verify interlacing."
+            }
             if currentCharacter.alphabetLetter == .i {
                 return "This sign needs a hand-to-face check. Use the reference to practice."
             }
@@ -649,7 +729,7 @@ struct LetterPracticeView: View {
         switch feedback {
         case .noHand: "No Hand Detected"
         case .evaluating: "Evaluating"
-        case .holdSteady: "Hold Steady"
+        case .holdSteady: "Almost there!"
         case .incorrect: "Adjust Gesture"
         case .cannotVerify: "Cannot Verify"
         case .correct: isLegacyChallenge ? "Legacy Match" : "Correct Gesture"

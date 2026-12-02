@@ -26,6 +26,26 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
     @Published private(set) var multiHandPose: MultiHandPose = .empty
     @Published private(set) var matchResult: PoseMatchResult = .noHand
     @Published private(set) var practiceFeedback: ISLPracticeFeedback = .noHand
+    #if DEBUG
+    struct PracticeDiagnostic {
+        let character: PracticeCharacter
+        let attemptID: UUID
+        let matcher: String
+        let observations: Int
+        let readableHands: Int
+        let frameNumber: Int
+        let timestamp: TimeInterval
+        let frameSize: CGSize
+        let result: ISLPracticeFrame
+        let overlapEvidence: String?
+    }
+
+    static let showsPracticeDiagnostic = ProcessInfo.processInfo.arguments.contains("--recognition-debug")
+    @Published private(set) var practiceDiagnostic: PracticeDiagnostic?
+    private var diagnosticFrameNumber = 0
+    private let overlapEvidence = ISLOverlapEvidence()
+    private var frameOverlapEvidence: String?
+    #endif
     let practiceConfirmations = PassthroughSubject<ISLPracticeConfirmation, Never>()
     @Published private(set) var videoDimensions: CGSize = CGSize(width: 720, height: 1280)
 
@@ -42,6 +62,8 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
     private var captureTarget: RecognitionTarget?
     private var captureGeneration = 0
     private var practiceEvaluation: ISLPracticeEvaluation?
+    private let faceRequest = VNDetectFaceLandmarksRequest()
+    private var frameFace: ISLFaceGeometry?
 
     private let handPoseRequest: VNDetectHumanHandPoseRequest = {
         let request = VNDetectHumanHandPoseRequest()
@@ -88,10 +110,42 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         let time = timestamp.isFinite ? timestamp : ProcessInfo.processInfo.systemUptime
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        frameFace = nil
+        #if DEBUG
+        frameOverlapEvidence = nil
+        #endif
         do {
             try handler.perform([handPoseRequest])
+            if case .practice(let character, _) = captureTarget, character.alphabetLetter == .i {
+                // A failed face request must never interrupt the existing hand/skeleton pipeline.
+                if (try? handler.perform([faceRequest])) != nil,
+                   let faces = faceRequest.results, faces.count == 1, let face = faces.first,
+                   face.confidence >= 0.75, abs(face.yaw?.doubleValue ?? 0) < 0.40,
+                   let landmarks = face.landmarks {
+                    func center(_ region: VNFaceLandmarkRegion2D?) -> CGPoint? {
+                        guard let region, region.pointCount > 0 else { return nil }
+                        let points = region.normalizedPoints
+                        let x = (0..<region.pointCount).reduce(CGFloat.zero) { $0 + points[$1].x } / CGFloat(region.pointCount)
+                        let y = (0..<region.pointCount).reduce(CGFloat.zero) { $0 + points[$1].y } / CGFloat(region.pointCount)
+                        return CGPoint(x: face.boundingBox.minX + CGFloat(x) * face.boundingBox.width,
+                                       y: face.boundingBox.minY + CGFloat(y) * face.boundingBox.height)
+                    }
+                    if let nose = center(landmarks.nose), let mouth = center(landmarks.outerLips),
+                       let left = center(landmarks.leftEye), let right = center(landmarks.rightEye) {
+                        frameFace = ISLFaceGeometry(bounds: face.boundingBox, nose: nose, mouth: mouth,
+                                                    leftEye: left, rightEye: right)
+                    }
+                }
+            }
 
             let observations = handPoseRequest.results ?? []
+            #if DEBUG
+            if Self.showsPracticeDiagnostic, case .practice(let character, _) = captureTarget,
+               let letter = character.alphabetLetter, letter == .s || letter == .w {
+                frameOverlapEvidence = overlapEvidence.inspect(handler: handler, observations: observations,
+                                                               letter: letter, size: frameSize, at: time)
+            }
+            #endif
             if observations.isEmpty {
                 trackedHands.removeAll()
                 publish(pose: .empty, frameSize: frameSize, at: time)
@@ -146,12 +200,14 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         let activeRawHands = rawHands.filter { !$0.landmarks.isEmpty }
         guard !activeRawHands.isEmpty else {
             trackedHands.removeAll()
-            publish(pose: .empty, frameSize: frameSize, at: time, canReadLandmarks: false)
+            publish(pose: .empty, frameSize: frameSize, at: time,
+                    canReadLandmarks: false, observationCount: observations.count)
             return
         }
 
         let pose = MultiHandPose(hands: assignStableHands(from: activeRawHands))
-        publish(pose: pose, frameSize: frameSize, at: time, canReadLandmarks: pose.handCount == observations.count)
+        publish(pose: pose, frameSize: frameSize, at: time,
+                canReadLandmarks: pose.handCount == observations.count, observationCount: observations.count)
     }
 
     // MARK: - Stable Hand Assignment
@@ -278,19 +334,35 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
     }
 
     private func publish(
-        pose: MultiHandPose, frameSize: CGSize, at time: TimeInterval, canReadLandmarks: Bool = true
+        pose: MultiHandPose, frameSize: CGSize, at time: TimeInterval,
+        canReadLandmarks: Bool = true, observationCount: Int = 0
     ) {
         let practice: ISLPracticeFeedback
         let legacy: PoseMatchResult
         var confirmation: ISLPracticeConfirmation?
+        #if DEBUG
+        var diagnostic: PracticeDiagnostic?
+        #endif
         switch captureTarget {
         case .practice:
             let result = practiceEvaluation?.evaluate(
-                pose: pose, frameSize: frameSize, at: time, canReadLandmarks: canReadLandmarks
+                pose: pose, frameSize: frameSize, at: time, canReadLandmarks: canReadLandmarks, face: frameFace
             )
             practice = result?.feedback ?? .noHand
             confirmation = result?.confirmation
             legacy = .noHand
+            #if DEBUG
+            if Self.showsPracticeDiagnostic, let target = practiceEvaluation?.target, let result {
+                diagnosticFrameNumber += 1
+                diagnostic = PracticeDiagnostic(
+                    character: target.character, attemptID: target.attemptID,
+                    matcher: ISLHandPoseMatcher.matcherName(for: target.character),
+                    observations: observationCount, readableHands: pose.handCount,
+                    frameNumber: diagnosticFrameNumber, timestamp: time, frameSize: frameSize, result: result,
+                    overlapEvidence: frameOverlapEvidence
+                )
+            }
+            #endif
         case .legacy(let letter):
             if !pose.isEmpty { motionTracker.update(multiHandPose: pose) }
             legacy = debouncer.process(rawResult: LegacyASLHandPoseMatcher.evaluate(
@@ -303,6 +375,9 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         }
         let frameGeneration = captureGeneration
         let confirmed = confirmation
+        #if DEBUG
+        let frameDiagnostic = diagnostic
+        #endif
         DispatchQueue.main.async { [weak self] in
             guard let self, self.generation == frameGeneration else { return }
             if self.videoDimensions != frameSize { self.videoDimensions = frameSize }
@@ -312,6 +387,9 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
             if self.landmarks != primaryLandmarks { self.landmarks = primaryLandmarks }
             if self.matchResult != legacy { self.matchResult = legacy }
             if self.practiceFeedback != practice { self.practiceFeedback = practice }
+            #if DEBUG
+            self.practiceDiagnostic = frameDiagnostic
+            #endif
             if let confirmed { self.practiceConfirmations.send(confirmed) }
         }
     }
@@ -374,10 +452,18 @@ final class HandPoseProcessor: NSObject, ObservableObject, AVCaptureVideoDataOut
         let target = requestedTarget
         matchResult = .noHand
         practiceFeedback = .noHand
+        #if DEBUG
+        practiceDiagnostic = nil
+        #endif
         processingQueue.async { [weak self] in
             guard let self else { return }
             self.captureTarget = target
             self.captureGeneration = newGeneration
+            #if DEBUG
+            self.diagnosticFrameNumber = 0
+            self.overlapEvidence.reset()
+            self.frameOverlapEvidence = nil
+            #endif
             self.debouncer.reset()
             self.motionTracker.reset()
             if case .practice(let character, let attemptID) = target {

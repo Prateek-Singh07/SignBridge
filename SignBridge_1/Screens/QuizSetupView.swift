@@ -58,8 +58,8 @@ struct QuizSetupView: View {
 
                     guideRow(icon: "camera.viewfinder", color: Theme.terracotta, title: "Capture an answer",
                              detail: "Form the letter in the camera, then tap Capture Answer.")
-                    guideRow(icon: "checkmark.seal", color: Theme.sage, title: "Legacy ASL scoring",
-                             detail: "Earn one point per legacy match. For J and Z, complete the motion before capturing.")
+                    guideRow(icon: "checkmark.seal", color: Theme.sage, title: "ISL practice scoring",
+                             detail: "Earn one point per confirmed sign. Hold your gesture before capturing. Only letters with available recognition are included.")
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)

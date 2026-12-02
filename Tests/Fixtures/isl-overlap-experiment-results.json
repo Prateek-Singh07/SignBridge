@@ -1,0 +1,14 @@
+{
+  "dataset": "https://github.com/RealSign62/RealSign-Indian-Sign-Language-Dataset",
+  "license": "CC0-1.0",
+  "method": "Create ML scenePrint revision 2 with logistic regression; experimental only",
+  "training": {"S": 100, "W": 100, "other": 360},
+  "testing": {"S": {"S": 17, "other": 33}, "W": {"W": 5, "S": 1, "other": 44}, "other": {"other": 238}},
+  "exactDuplicatesRemoved": true,
+  "signerSeparationEstablished": false,
+  "modelSHA256": "0f97414ff961f0764cd70be97fb338eea8e8ee104c15513e9ae86568d2e56051",
+  "cameraDelegatePhotoReplay": {"S181": "other", "W181": "other"},
+  "physicalCameraVerified": false,
+  "enabledForPractice": false,
+  "missingEvidence": ["labelled near-miss configurations", "real approach/contact/release sequences", "signer-separated validation", "physical camera confirmation"]
+}
